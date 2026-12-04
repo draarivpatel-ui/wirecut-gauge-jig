@@ -541,7 +541,7 @@ class HeadlessChromeSmokeTests(unittest.TestCase):
 class OfflinePrivacyHygieneTests(unittest.TestCase):
     def project_files(self):
         skipped_parts = {".git", "__pycache__", ".pytest_cache"}
-        skipped_suffixes = {".stl", ".pyc"}
+        skipped_suffixes = {".stl", ".pyc", ".png"}
         for path in sorted(ROOT.rglob("*")):
             if not path.is_file():
                 continue
@@ -557,6 +557,12 @@ class OfflinePrivacyHygieneTests(unittest.TestCase):
             r"[A-Za-z0-9._%+-]+" + chr(64) + r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
         )
         url_pattern = re.compile(r"https?" + r"://", re.IGNORECASE)
+        # index.html may carry absolute URLs only in its own first-party social preview meta tags.
+        social_meta_pattern = re.compile(
+            r'<meta (?:property|name)="(?:og:url|og:image|twitter:image)" content="https'
+            + r'://aariv\.xyz/wirecut-gauge-jig/[^"]*">',
+            re.IGNORECASE,
+        )
         personal_markers = ["/" + "Users/", "/" + "home/", "\\" + "Users\\"]
         local_marker = "." + "local"
         violations = []
@@ -577,6 +583,8 @@ class OfflinePrivacyHygieneTests(unittest.TestCase):
             if email_pattern.search(text):
                 violations.append(relative + ": email-like string")
             network_text = text.replace("http" + "://www.w3.org/2000/svg", "")
+            if relative == "index.html":
+                network_text = social_meta_pattern.sub("", network_text)
             if url_pattern.search(network_text):
                 violations.append(relative + ": external URL or CDN reference")
 
