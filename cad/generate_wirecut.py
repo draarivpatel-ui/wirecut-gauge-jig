@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import struct
+import zipfile
 from pathlib import Path
 
 EPS = 1e-10
@@ -938,6 +939,105 @@ def file_stats(path):
     return {"bytes": path.stat().st_size, "sha256": sha256_file(path)}
 
 
+# ---------------------------------------------------------------------------
+# Zero-support 3MF print plate
+# ---------------------------------------------------------------------------
+
+PLATE_FILE_NAME = "wirecut_zero_support_plate.3mf"
+PLATE_BED_MM = 220.0
+
+
+def indexed_mesh_arrays(builder):
+    return [tuple(map(float, vertex)) for vertex in builder.vertices], [tuple(map(int, tri)) for tri in builder.triangles]
+
+
+def transformed_vertices(vertices, rotation, translation):
+    out = []
+    for x, y, z in vertices:
+        rx = rotation[0] * x + rotation[1] * y + rotation[2] * z
+        ry = rotation[3] * x + rotation[4] * y + rotation[5] * z
+        rz = rotation[6] * x + rotation[7] * y + rotation[8] * z
+        out.append((rx + translation[0], ry + translation[1], rz + translation[2]))
+    return out
+
+
+def place_mesh(builder, rotation, target_min):
+    vertices, faces = indexed_mesh_arrays(builder)
+    rotated = transformed_vertices(vertices, rotation, (0.0, 0.0, 0.0))
+    source_min = [min(vertex[axis] for vertex in rotated) for axis in range(3)]
+    translation = tuple(target_min[axis] - source_min[axis] for axis in range(3))
+    return {"vertices": transformed_vertices(vertices, rotation, translation), "faces": faces}
+
+
+def mesh_bbox(vertices):
+    return tuple(min(v[i] for v in vertices) for i in range(3)), tuple(max(v[i] for v in vertices) for i in range(3))
+
+
+def fmt_num(value):
+    text = "%.6f" % float(value)
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def plate_model_xml(objects):
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">',
+        '  <metadata name="Title">WireCut Pro zero-support build plate</metadata>',
+        '  <metadata name="Description">CAD build plate arrangement only. This file is not evidence of a physical print.</metadata>',
+        '  <metadata name="wirecut-layout">rail flat; stop inverted on broad top face; strip gauge on flat back face</metadata>',
+        '  <resources>',
+    ]
+    for object_id, item in enumerate(objects, 1):
+        lines.append('    <object id="%d" type="model" name="%s">' % (object_id, item["name"]))
+        lines.append('      <mesh><vertices>')
+        for vertex in item["vertices"]:
+            lines.append('        <vertex x="%s" y="%s" z="%s" />' % tuple(fmt_num(v) for v in vertex))
+        lines.append('        </vertices><triangles>')
+        for tri in item["faces"]:
+            lines.append('        <triangle v1="%d" v2="%d" v3="%d" />' % tri)
+        lines.append('        </triangles></mesh>')
+        lines.append('    </object>')
+    lines.extend(['  </resources>', '  <build>'])
+    for object_id in range(1, len(objects) + 1):
+        lines.append('    <item objectid="%d" />' % object_id)
+    lines.extend(['  </build>', '</model>'])
+    return "\n".join(lines) + "\n"
+
+
+def write_zero_support_plate(main_mesh, stop_mesh, gauge_mesh, path):
+    identity = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+    rotate_x_180 = (1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0)
+    rotate_x_neg90 = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0)
+    objects = [
+        dict(place_mesh(main_mesh, identity, (10.0, 10.0, 0.0)), name="main rail flat on bottom face", source="wirecut_main_rail.stl", orientation="flat bottom on the build plate"),
+        dict(place_mesh(stop_mesh, rotate_x_180, (10.0, 56.0, 0.0)), name="sliding stop inverted on broad top face", source="wirecut_sliding_stop.stl", orientation="inverted on the broad flat top face"),
+        dict(place_mesh(gauge_mesh, rotate_x_neg90, (50.0, 56.0, 0.0)), name="strip gauge flat on back face", source="wirecut_strip_gauge.stl", orientation="flat back face on the build plate"),
+    ]
+    boxes = []
+    for item in objects:
+        box = mesh_bbox(item["vertices"])
+        item["bbox_min"], item["bbox_max"] = box
+        boxes.append((item["name"], box))
+        if min(box[0][:2]) < -1e-8 or max(box[1][:2]) > PLATE_BED_MM + 1e-8:
+            raise ValueError(item["name"] + " leaves the 220 mm print bed")
+        if abs(box[0][2]) > 1e-7:
+            raise ValueError(item["name"] + " is not seated at z=0")
+    for first in range(len(boxes)):
+        for second in range(first + 1, len(boxes)):
+            a, b = boxes[first][1], boxes[second][1]
+            overlap = not (a[1][0] <= b[0][0] or b[1][0] <= a[0][0] or a[1][1] <= b[0][1] or b[1][1] <= a[0][1])
+            if overlap:
+                raise ValueError(boxes[first][0] + " overlaps " + boxes[second][0] + " in XY")
+    content_types = '<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml" />\n  <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml" />\n</Types>\n'
+    rels = '<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n  <Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" />\n</Relationships>\n'
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, payload in (("[Content_Types].xml", content_types), ("_rels/.rels", rels), ("3D/3dmodel.model", plate_model_xml(objects))):
+            info = zipfile.ZipInfo(name, date_time=(2026, 12, 4, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(info, payload.encode("ascii"))
+    return objects
+
+
 def build_all(output_dir):
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -957,6 +1057,8 @@ def build_all(output_dir):
         write_binary_stl(path, mesh, header)
         stats["file"] = file_stats(path)
         mesh_manifest[key] = stats
+
+    plate_objects = write_zero_support_plate(main_mesh, stop_mesh, gauge_mesh, output_dir / PLATE_FILE_NAME)
 
     notch_errors = [abs(center - round(center, 9)) for center in NOTCH_CENTERS]
     female_bottom_width = DOVETAIL_BOTTOM_WIDTH
@@ -1107,7 +1209,7 @@ def build_all(output_dir):
             },
             "sliding_stop": {
                 "material": "PETG preferred for the detent tooth",
-                "orientation": "stand on either flat end face; use a brim if desired",
+                "orientation": "inverted on the broad flat top face in the supplied 3MF; use a brim if desired",
                 "supports": "none",
             },
             "strip_gauge": {
@@ -1152,6 +1254,27 @@ def build_all(output_dir):
                 "mesh": mesh_manifest["strip_gauge"],
             },
         },
+    }
+
+    dimensions["zero_support_build_plate"] = {
+        "file": PLATE_FILE_NAME,
+        "format": "3MF core package with one model object per printed part",
+        "bed_size_mm": [PLATE_BED_MM, PLATE_BED_MM],
+        "bytes": (output_dir / PLATE_FILE_NAME).stat().st_size,
+        "all_parts_z_min_mm": 0.0,
+        "xy_overlap_count": 0,
+        "arrangement_note": "CAD arrangement only, not physical print evidence",
+        "parts": [
+            {
+                "object_name": item["name"],
+                "source_stl": item["source"],
+                "orientation": item["orientation"],
+                "bbox_min_mm": [round(value, 6) for value in item["bbox_min"]],
+                "bbox_max_mm": [round(value, 6) for value in item["bbox_max"]],
+                "triangle_count": len(item["faces"]),
+            }
+            for item in plate_objects
+        ],
     }
 
     manifest_path = output_dir / "dimensions.json"

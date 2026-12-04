@@ -363,7 +363,7 @@
     },
     "sliding_stop": {
       "material": "PETG preferred for the detent tooth",
-      "orientation": "stand on either flat end face; use a brim if desired",
+      "orientation": "inverted on the broad flat top face in the supplied 3MF; use a brim if desired",
       "supports": "none"
     },
     "strip_gauge": {
@@ -383,5 +383,67 @@
     "target": "MakerWorld Jigs",
     "zero_support": true
   },
-  "units": "mm"
+  "units": "mm",
+  "zero_support_build_plate": {
+    "all_parts_z_min_mm": 0.0,
+    "arrangement_note": "CAD arrangement only, not physical print evidence",
+    "bed_size_mm": [
+      220.0,
+      220.0
+    ],
+    "bytes": 25950,
+    "file": "wirecut_zero_support_plate.3mf",
+    "format": "3MF core package with one model object per printed part",
+    "parts": [
+      {
+        "bbox_max_mm": [
+          145.0,
+          46.0,
+          16.0
+        ],
+        "bbox_min_mm": [
+          10.0,
+          10.0,
+          0.0
+        ],
+        "object_name": "main rail flat on bottom face",
+        "orientation": "flat bottom on the build plate",
+        "source_stl": "wirecut_main_rail.stl",
+        "triangle_count": 3028
+      },
+      {
+        "bbox_max_mm": [
+          40.0,
+          92.0,
+          11.8
+        ],
+        "bbox_min_mm": [
+          10.0,
+          56.0,
+          0.0
+        ],
+        "object_name": "sliding stop inverted on broad top face",
+        "orientation": "inverted on the broad flat top face",
+        "source_stl": "wirecut_sliding_stop.stl",
+        "triangle_count": 224
+      },
+      {
+        "bbox_max_mm": [
+          70.0,
+          68.0,
+          18.0
+        ],
+        "bbox_min_mm": [
+          50.0,
+          56.0,
+          0.0
+        ],
+        "object_name": "strip gauge flat on back face",
+        "orientation": "flat back face on the build plate",
+        "source_stl": "wirecut_strip_gauge.stl",
+        "triangle_count": 44
+      }
+    ],
+    "xy_overlap_count": 0
+  }
 }

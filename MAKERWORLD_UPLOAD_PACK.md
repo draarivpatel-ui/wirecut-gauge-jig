@@ -69,7 +69,7 @@ Sliding stop:
 - Wall loops: 4
 - Infill: 35 percent
 - Supports: none
-- Orientation: stand on either flat end face; optional brim
+- Orientation: inverted on the broad flat top face in the supplied 3MF; optional brim
 
 Strip gauge:
 

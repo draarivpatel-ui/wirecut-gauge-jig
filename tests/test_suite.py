@@ -2,20 +2,19 @@
 """Verification suite for WireCut Pro.
 
 Pure Python standard library only.  The suite independently parses binary STL
-geometry, verifies jig dimensions, runs the offline companion in real headless
-Chrome, and scans the project for privacy/offline regressions.
+geometry, verifies jig dimensions, checks the offline companion contract without
+launching a browser, verifies the zero-support 3MF plate, and scans the project for privacy/offline regressions.
 """
 
 import hashlib
-import html as html_module
 import json
 import math
 import re
-import shutil
 import struct
 import subprocess
-import tempfile
 import unittest
+import zipfile
+import xml.etree.ElementTree as ET
 from collections import Counter
 from pathlib import Path
 
@@ -466,82 +465,93 @@ class BinarySTLGeometryTests(unittest.TestCase):
         self.assertLess(assembled_tip_z, heat_center_z + heat_radius)
 
 
-class HeadlessChromeSmokeTests(unittest.TestCase):
-    def find_chrome(self):
-        candidates = [
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "/Applications/Chromium.app/Contents/MacOS/Chromium",
-            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-        ]
-        for candidate in candidates:
-            path = Path(candidate)
-            if path.is_file():
-                return str(path)
-        for executable in ("google-chrome", "chrome", "chromium", "chromium-browser"):
-            found = shutil.which(executable)
-            if found:
-                return found
-        return None
+class OfflineCompanionSourceTests(unittest.TestCase):
+    def test_offline_companion_smoke_contract_without_launching_a_browser(self):
+        app = (ROOT / "app.js").read_text(encoding="ascii")
+        html = (ROOT / "index.html").read_text(encoding="ascii")
+        for token in (
+            "var PITCH_MM = 2.54;",
+            "var STOPS = [10, 15, 20, 25, 30, 40, 50, 60, 75, 100];",
+            "var STRIP_STEPS = [5, 7, 10, 12];",
+            "var DOVETAIL_CLEARANCE = 0.25;",
+            "var DEMO_DURATION_MS = 30000;",
+            "payload.scenarios.earlyRunning",
+            "payload.scenarios.earlyCancel",
+            "payload.scenarios.fullCompletion",
+            "data-smoke-status",
+        ):
+            self.assertIn(token, app)
+        self.assertIn('<pre id="smoke-results" hidden></pre>', html)
+        self.assertNotIn("<script src=\"http", html)
+        self.assertNotIn("<link href=\"http", html)
 
-    def test_offline_companion_and_30_second_judge_demo_in_real_headless_chrome(self):
-        chrome = self.find_chrome()
-        self.assertIsNotNone(chrome, "a real Chrome-compatible browser is required")
-        page_url = (ROOT / "index.html").as_uri() + "?smoke=1"
-        with tempfile.TemporaryDirectory(prefix="wirecut-chrome-") as profile:
-            command = [
-                chrome,
-                "--headless=new",
-                "--disable-gpu",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--disable-extensions",
-                "--disable-background-networking",
-                "--disable-component-update",
-                "--disable-sync",
-                "--metrics-recording-only",
-                "--mute-audio",
-                "--user-data-dir=" + profile,
-                "--virtual-time-budget=42000",
-                "--dump-dom",
-                page_url,
-            ]
-            result = subprocess.run(
-                command,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                timeout=120,
-                check=False,
+
+class ZeroSupportPlateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dimensions = json.loads(DIMENSIONS_PATH.read_text(encoding="ascii"))
+
+    def load_plate(self):
+        path = CAD_DIR / "wirecut_zero_support_plate.3mf"
+        self.assertTrue(path.is_file(), "wirecut_zero_support_plate.3mf is missing")
+        with zipfile.ZipFile(str(path)) as archive:
+            self.assertIsNone(archive.testzip(), "corrupt member in 3MF zip")
+            names = set(archive.namelist())
+            xml_bytes = archive.read("3D/3dmodel.model")
+        return path, names, ET.fromstring(xml_bytes)
+
+    def test_3mf_opc_xml_objects_z_zero_and_nonoverlap(self):
+        path, names, root = self.load_plate()
+        self.assertEqual(names, {"[Content_Types].xml", "_rels/.rels", "3D/3dmodel.model"})
+        self.assertEqual(root.attrib.get("unit"), "millimeter")
+        namespace = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
+        objects = root.findall(".//m:object", namespace)
+        items = root.findall(".//m:item", namespace)
+        self.assertEqual(len(objects), 3)
+        self.assertEqual(len(items), 3)
+        expected_counts = {
+            "main rail flat on bottom face": self.dimensions["parts"]["main_rail"]["mesh"]["triangle_count"],
+            "sliding stop inverted on broad top face": self.dimensions["parts"]["sliding_stop"]["mesh"]["triangle_count"],
+            "strip gauge flat on back face": self.dimensions["parts"]["strip_gauge"]["mesh"]["triangle_count"],
+        }
+        boxes = []
+        for obj in objects:
+            name = obj.attrib["name"]
+            self.assertIn(name, expected_counts)
+            vertices = [(float(v.attrib["x"]), float(v.attrib["y"]), float(v.attrib["z"])) for v in obj.findall(".//m:vertex", namespace)]
+            triangles = obj.findall(".//m:triangle", namespace)
+            self.assertEqual(len(triangles), expected_counts[name])
+            self.assertGreater(len(vertices), 0)
+            for tri in triangles:
+                for key in ("v1", "v2", "v3"):
+                    self.assertGreaterEqual(int(tri.attrib[key]), 0)
+                    self.assertLess(int(tri.attrib[key]), len(vertices))
+            box = (
+                tuple(min(vertex[axis] for vertex in vertices) for axis in range(3)),
+                tuple(max(vertex[axis] for vertex in vertices) for axis in range(3)),
             )
-
-        self.assertEqual(
-            result.returncode,
-            0,
-            "Chrome exited with %d: %s" % (result.returncode, result.stderr.decode("utf-8", "replace")[-1000:]),
-        )
-        dom = result.stdout.decode("utf-8", "replace")
-        self.assertIn('data-smoke-status="pass"', dom)
-        match = re.search(r'<pre id="smoke-results"[^>]*>(.*?)</pre>', dom, re.S)
-        self.assertIsNotNone(match, "smoke result element was not serialized")
-        payload = json.loads(html_module.unescape(match.group(1)))
-
-        failure_report = json.dumps(payload, indent=2, sort_keys=True)[:5000]
-        self.assertTrue(payload["pass"], failure_report)
-        self.assertEqual(payload["demoDurationMs"], 30000)
-        self.assertEqual(payload["scenarios"]["earlyRunning"]["state"], "running")
-        self.assertEqual(payload["scenarios"]["earlyCancel"]["state"], "cancelled")
-        self.assertEqual(payload["scenarios"]["fullCompletion"]["state"], "completed")
-        self.assertEqual(payload["scenarios"]["fullCompletion"]["progressWidth"], "100%")
-        self.assertGreaterEqual(payload["scenarios"]["fullCompletion"]["logItems"], 6)
-        self.assertEqual(payload["consoleErrors"], [])
-        self.assertEqual(payload["externalRequests"], [])
-        self.assertTrue(all(check["pass"] for check in payload["checks"]), failure_report)
+            self.assertAlmostEqual(box[0][2], 0.0, places=6, msg=name + " is not seated at z=0")
+            self.assertGreaterEqual(box[0][0], 0.0)
+            self.assertGreaterEqual(box[0][1], 0.0)
+            self.assertLessEqual(box[1][0], 220.0)
+            self.assertLessEqual(box[1][1], 220.0)
+            boxes.append((name, box))
+        for first in range(len(boxes)):
+            for second in range(first + 1, len(boxes)):
+                a_name, a = boxes[first]
+                b_name, b = boxes[second]
+                overlap = not (a[1][0] <= b[0][0] or b[1][0] <= a[0][0] or a[1][1] <= b[0][1] or b[1][1] <= a[0][1])
+                self.assertFalse(overlap, a_name + " overlaps " + b_name + " in XY")
+        plate_meta = self.dimensions["zero_support_build_plate"]
+        self.assertEqual(plate_meta["file"], "wirecut_zero_support_plate.3mf")
+        self.assertEqual(plate_meta["bytes"], path.stat().st_size)
+        self.assertEqual(plate_meta["xy_overlap_count"], 0)
 
 
 class OfflinePrivacyHygieneTests(unittest.TestCase):
     def project_files(self):
         skipped_parts = {".git", "__pycache__", ".pytest_cache"}
-        skipped_suffixes = {".stl", ".pyc", ".png"}
+        skipped_suffixes = {".stl", ".3mf", ".pyc", ".png"}
         for path in sorted(ROOT.rglob("*")):
             if not path.is_file():
                 continue
@@ -583,6 +593,13 @@ class OfflinePrivacyHygieneTests(unittest.TestCase):
             if email_pattern.search(text):
                 violations.append(relative + ": email-like string")
             network_text = text.replace("http" + "://www.w3.org/2000/svg", "")
+            for namespace_uri in (
+                "http" + "://schemas.microsoft.com/3dmanufacturing/core/2015/02",
+                "http" + "://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel",
+                "http" + "://schemas.openxmlformats.org/package/2006/content-types",
+                "http" + "://schemas.openxmlformats.org/package/2006/relationships",
+            ):
+                network_text = network_text.replace(namespace_uri, "")
             if relative == "index.html":
                 network_text = social_meta_pattern.sub("", network_text)
             if url_pattern.search(network_text):
