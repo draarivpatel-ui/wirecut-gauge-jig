@@ -1,0 +1,500 @@
+#!/usr/bin/env python3
+"""Verification suite for WireCut Pro.
+
+Pure Python standard library only.  The suite independently parses binary STL
+geometry, verifies jig dimensions, runs the offline companion in real headless
+Chrome, and scans the project for privacy/offline regressions.
+"""
+
+import hashlib
+import html as html_module
+import json
+import math
+import re
+import shutil
+import struct
+import subprocess
+import tempfile
+import unittest
+from collections import Counter
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CAD_DIR = ROOT / "cad"
+DIMENSIONS_PATH = CAD_DIR / "dimensions.json"
+MAIN_STL = "wirecut_main_rail.stl"
+STOP_STL = "wirecut_sliding_stop.stl"
+GAUGE_STL = "wirecut_strip_gauge.stl"
+STL_FILES = (MAIN_STL, STOP_STL, GAUGE_STL)
+PART_KEYS = {
+    MAIN_STL: "main_rail",
+    STOP_STL: "sliding_stop",
+    GAUGE_STL: "strip_gauge",
+}
+
+
+def vec_sub(a, b):
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def vec_dot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def vec_cross(a, b):
+    return (
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    )
+
+
+def vec_len(a):
+    return math.sqrt(vec_dot(a, a))
+
+
+def parse_binary_stl(path):
+    data = path.read_bytes()
+    if len(data) < 84:
+        raise AssertionError("STL is shorter than the binary header")
+    count = struct.unpack("<I", data[80:84])[0]
+    expected_length = 84 + 50 * count
+    if len(data) != expected_length:
+        raise AssertionError(
+            "STL byte length mismatch: actual %d expected %d" % (len(data), expected_length)
+        )
+    triangles = []
+    attributes = []
+    for index in range(count):
+        values = struct.unpack_from("<12fH", data, 84 + 50 * index)
+        normal = tuple(values[0:3])
+        vertices = (tuple(values[3:6]), tuple(values[6:9]), tuple(values[9:12]))
+        triangles.append((normal, vertices))
+        attributes.append(values[12])
+    return data, count, triangles, attributes
+
+
+def mesh_analysis(triangles):
+    undirected = Counter()
+    directed = Counter()
+    degenerate = 0
+    signed_volume = 0.0
+    surface_area = 0.0
+    parent = {}
+
+    def find(value):
+        parent.setdefault(value, value)
+        if parent[value] != value:
+            parent[value] = find(parent[value])
+        return parent[value]
+
+    def union(a, b):
+        ra = find(a)
+        rb = find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    all_vertices = set()
+    for _normal, vertices in triangles:
+        all_vertices.update(vertices)
+        for index in range(3):
+            union(vertices[0], vertices[index])
+        ab = vec_sub(vertices[1], vertices[0])
+        ac = vec_sub(vertices[2], vertices[0])
+        cross = vec_cross(ab, ac)
+        area2 = vec_len(cross)
+        if area2 <= 1e-8:
+            degenerate += 1
+        surface_area += 0.5 * area2
+        signed_volume += vec_dot(vertices[0], vec_cross(vertices[1], vertices[2])) / 6.0
+        for edge in ((vertices[0], vertices[1]), (vertices[1], vertices[2]), (vertices[2], vertices[0])):
+            undirected[tuple(sorted(edge))] += 1
+            directed[edge] += 1
+
+    nonmanifold = [edge for edge, count in undirected.items() if count != 2]
+    inconsistent = []
+    for edge, count in undirected.items():
+        if count == 2 and (directed[edge] != 1 or directed[(edge[1], edge[0])] != 1):
+            inconsistent.append(edge)
+
+    roots = {find(vertex) for vertex in all_vertices}
+    mins = [min(vertex[axis] for vertex in all_vertices) for axis in range(3)]
+    maxs = [max(vertex[axis] for vertex in all_vertices) for axis in range(3)]
+    return {
+        "degenerate": degenerate,
+        "signed_volume": signed_volume,
+        "surface_area": surface_area,
+        "nonmanifold": nonmanifold,
+        "inconsistent": inconsistent,
+        "component_count": len(roots),
+        "bbox_min": mins,
+        "bbox_max": maxs,
+        "edge_count": len(undirected),
+    }
+
+
+def unique_vertices(triangles):
+    seen = set()
+    for _normal, vertices in triangles:
+        seen.update(vertices)
+    return seen
+
+
+def close_any(value, choices, tolerance):
+    return any(abs(value - choice) <= tolerance for choice in choices)
+
+
+class ManifestTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dimensions = json.loads(DIMENSIONS_PATH.read_text(encoding="ascii"))
+
+    def test_manifest_schema_units_and_zero_support_claim(self):
+        self.assertEqual(self.dimensions["schema"], "wirecut-pro.dimensions/v1")
+        self.assertEqual(self.dimensions["units"], "mm")
+        self.assertTrue(self.dimensions["system"]["zero_support"])
+        self.assertEqual(self.dimensions["system"]["target"], "MakerWorld Jigs")
+        self.assertEqual(self.dimensions["system"]["printer_class"], "H2S")
+        self.assertEqual(self.dimensions["system"]["contest_budget_usd"], 1990)
+
+    def test_exact_index_notch_manifest(self):
+        expected = [10.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0, 60.0, 75.0, 100.0]
+        notches = self.dimensions["parameters"]["main_rail"]["index_notches"]
+        self.assertEqual(notches["centers_x_mm"], expected)
+        self.assertEqual(notches["datum_face_x_mm"], 0.0)
+        self.assertEqual(notches["width_x_mm"], 2.6)
+        self.assertEqual(notches["y_range_mm"], [1.2, 5.2])
+        self.assertEqual(notches["floor_z_mm"], 14.0)
+        self.assertEqual(notches["position_errors_mm"], [0.0] * 10)
+
+    def test_exact_strip_steps_and_clearance_manifest(self):
+        gauge = self.dimensions["parameters"]["strip_gauge"]
+        self.assertEqual(gauge["strip_steps_mm"], [5.0, 7.0, 10.0, 12.0])
+        self.assertEqual(gauge["step_faces_x_mm"], [5.0, 7.0, 10.0, 12.0])
+        self.assertEqual(gauge["datum_face_x_mm"], 0.0)
+        clip = gauge["clip_groove"]
+        self.assertAlmostEqual(clip["clearance_mm"], 0.25, places=12)
+        self.assertAlmostEqual(clip["width_mm"] - clip["nominal_rib_width_mm"], 0.25, places=12)
+
+    def test_dovetail_clearance_manifest_and_print_settings(self):
+        dovetail = self.dimensions["parameters"]["dovetail_rail"]
+        self.assertAlmostEqual(dovetail["print_clearance_per_side_mm"], 0.25, places=12)
+        self.assertAlmostEqual(dovetail["opening_width_clearance_per_side_mm"], 0.25, places=12)
+        self.assertAlmostEqual(dovetail["bottom_width_clearance_per_side_mm"], 0.25, places=12)
+        self.assertAlmostEqual(
+            (dovetail["female_bottom_width_mm"] - dovetail["male_bottom_width_mm"]) / 2.0,
+            0.25,
+            places=12,
+        )
+        for part in ("main_rail", "sliding_stop", "strip_gauge"):
+            settings = self.dimensions["print_settings"][part]
+            self.assertEqual(settings["supports"], "none")
+        self.assertGreaterEqual(self.dimensions["print_settings"]["wall_loops"], 4)
+        self.assertGreater(self.dimensions["print_settings"]["infill_percent"], 0)
+
+
+class BinarySTLGeometryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dimensions = json.loads(DIMENSIONS_PATH.read_text(encoding="ascii"))
+        cls.parsed = {filename: parse_binary_stl(CAD_DIR / filename) for filename in STL_FILES}
+        cls.analysis = {filename: mesh_analysis(cls.parsed[filename][2]) for filename in STL_FILES}
+
+    def test_exact_binary_layout_lengths_digests_and_triangle_counts(self):
+        for filename in STL_FILES:
+            with self.subTest(filename=filename):
+                data, count, triangles, attributes = self.parsed[filename]
+                mesh = self.dimensions["parts"][PART_KEYS[filename]]["mesh"]
+                self.assertEqual(count, mesh["triangle_count"])
+                self.assertEqual(len(triangles), mesh["triangle_count"])
+                self.assertEqual(len(data), mesh["file"]["bytes"])
+                self.assertEqual(len(data), 84 + 50 * count)
+                self.assertEqual(hashlib.sha256(data).hexdigest(), mesh["file"]["sha256"])
+                self.assertEqual(set(attributes), {0})
+
+    def test_zero_degenerate_triangles_and_positive_signed_volumes(self):
+        for filename in STL_FILES:
+            with self.subTest(filename=filename):
+                analysis = self.analysis[filename]
+                self.assertEqual(analysis["degenerate"], 0)
+                self.assertGreater(analysis["signed_volume"], 0.0)
+                self.assertGreater(analysis["surface_area"], 0.0)
+
+    def test_watertight_manifold_edges_and_consistent_orientation(self):
+        for filename in STL_FILES:
+            with self.subTest(filename=filename):
+                analysis = self.analysis[filename]
+                self.assertEqual(analysis["nonmanifold"], [])
+                self.assertEqual(analysis["inconsistent"], [])
+                self.assertGreater(analysis["edge_count"], 0)
+                self.assertEqual(analysis["component_count"], 1)
+
+    def test_stored_normals_match_triangle_winding(self):
+        for filename in STL_FILES:
+            with self.subTest(filename=filename):
+                _data, _count, triangles, _attributes = self.parsed[filename]
+                worst = 0.0
+                for stored, vertices in triangles:
+                    cross = vec_cross(
+                        vec_sub(vertices[1], vertices[0]),
+                        vec_sub(vertices[2], vertices[0]),
+                    )
+                    scale = vec_len(cross)
+                    self.assertGreater(scale, 0.0)
+                    computed = tuple(component / scale for component in cross)
+                    stored_len = vec_len(stored)
+                    self.assertGreater(stored_len, 0.99)
+                    self.assertLess(stored_len, 1.01)
+                    unit_stored = tuple(component / stored_len for component in stored)
+                    distance = vec_len(vec_sub(computed, unit_stored))
+                    worst = max(worst, distance)
+                self.assertLess(worst, 0.0002)
+
+    def test_main_rail_exact_overall_bounding_box_and_datum(self):
+        analysis = self.analysis[MAIN_STL]
+        self.assertEqual(analysis["bbox_min"], [0.0, 0.0, 0.0])
+        self.assertEqual(analysis["bbox_max"], [135.0, 36.0, 16.0])
+        self.assertEqual(
+            self.dimensions["parameters"]["main_rail"]["flush_cutter_datum_x_mm"],
+            analysis["bbox_min"][0],
+        )
+
+    def test_sliding_stop_and_strip_gauge_bounding_boxes(self):
+        expected = {
+            STOP_STL: ([0.0, 0.0, 0.0], [30.0, 36.0, 11.8]),
+            GAUGE_STL: ([0.0, 0.0, 0.0], [20.0, 18.0, 12.0]),
+        }
+        for filename, (mins, maxs) in expected.items():
+            with self.subTest(filename=filename):
+                analysis = self.analysis[filename]
+                for axis in range(3):
+                    self.assertAlmostEqual(analysis["bbox_min"][axis], mins[axis], delta=2e-6)
+                    self.assertAlmostEqual(analysis["bbox_max"][axis], maxs[axis], delta=2e-6)
+
+    def notch_floor_x_clusters(self):
+        _data, _count, triangles, _attributes = self.parsed[MAIN_STL]
+        vertices = unique_vertices(triangles)
+        xs = sorted({
+            vertex[0]
+            for vertex in vertices
+            if abs(vertex[2] - 14.0) < 2e-5 and 1.19 <= vertex[1] <= 5.21
+        })
+        clusters = []
+        for x in xs:
+            if not clusters or x - clusters[-1][-1] > 2.2:
+                clusters.append([x])
+            else:
+                clusters[-1].append(x)
+        return clusters
+
+    def test_actual_mesh_index_notch_centers_within_one_micro_mm(self):
+        clusters = self.notch_floor_x_clusters()
+        expected = [10.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0, 60.0, 75.0, 100.0]
+        self.assertEqual(len(clusters), len(expected))
+        for cluster, center_expected in zip(clusters, expected):
+            with self.subTest(center=center_expected):
+                center = (cluster[0] + cluster[-1]) / 2.0
+                width = cluster[-1] - cluster[0]
+                self.assertLess(abs(center - center_expected), 1e-6)
+                self.assertAlmostEqual(width, 2.6, delta=8e-6)
+
+    def test_actual_mesh_strip_steps_exact_from_datum(self):
+        _data, _count, triangles, _attributes = self.parsed[GAUGE_STL]
+        vertices = unique_vertices(triangles)
+        xs = {round(vertex[0], 6) for vertex in vertices}
+        for step in (5.0, 7.0, 10.0, 12.0):
+            with self.subTest(step=step):
+                self.assertIn(step, xs)
+                self.assertTrue(any(abs(vertex[0] - step) < 1e-6 for vertex in vertices))
+        self.assertIn(0.0, xs)
+
+    def test_actual_mesh_dovetail_clearance_is_plus_0_25_per_side(self):
+        _data, _count, main_triangles, _attributes = self.parsed[MAIN_STL]
+        main_vertices = unique_vertices(main_triangles)
+        female_bottom_y = sorted({
+            vertex[1]
+            for vertex in main_vertices
+            if abs(vertex[2] - 12.4) < 2e-5
+        })
+        self.assertEqual(len(female_bottom_y), 2)
+        female_width = female_bottom_y[1] - female_bottom_y[0]
+        self.assertAlmostEqual(female_width, 7.0, delta=2e-6)
+
+        _data, _count, stop_triangles, _attributes = self.parsed[STOP_STL]
+        stop_vertices = unique_vertices(stop_triangles)
+        male_tip_y = sorted({
+            vertex[1]
+            for vertex in stop_vertices
+            if abs(vertex[2]) < 2e-5
+        })
+        self.assertEqual(len(male_tip_y), 2)
+        male_width = male_tip_y[1] - male_tip_y[0]
+        self.assertAlmostEqual(male_width, 6.5, delta=2e-6)
+        self.assertAlmostEqual((female_width - male_width) / 2.0, 0.25, delta=3e-6)
+
+    def test_actual_mesh_clip_groove_clearance_is_plus_0_25(self):
+        _data, _count, triangles, _attributes = self.parsed[GAUGE_STL]
+        vertices = unique_vertices(triangles)
+        groove_x = sorted({
+            vertex[0]
+            for vertex in vertices
+            if abs(vertex[2] - 2.3) < 2e-5
+        })
+        self.assertEqual(len(groove_x), 2)
+        width = groove_x[1] - groove_x[0]
+        self.assertAlmostEqual(width, 4.25, delta=3e-6)
+        self.assertAlmostEqual(width - 4.0, 0.25, delta=3e-6)
+
+
+class HeadlessChromeSmokeTests(unittest.TestCase):
+    def find_chrome(self):
+        candidates = [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        ]
+        for candidate in candidates:
+            path = Path(candidate)
+            if path.is_file():
+                return str(path)
+        for executable in ("google-chrome", "chrome", "chromium", "chromium-browser"):
+            found = shutil.which(executable)
+            if found:
+                return found
+        return None
+
+    def test_offline_companion_and_30_second_judge_demo_in_real_headless_chrome(self):
+        chrome = self.find_chrome()
+        self.assertIsNotNone(chrome, "a real Chrome-compatible browser is required")
+        page_url = (ROOT / "index.html").as_uri() + "?smoke=1"
+        with tempfile.TemporaryDirectory(prefix="wirecut-chrome-") as profile:
+            command = [
+                chrome,
+                "--headless=new",
+                "--disable-gpu",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-extensions",
+                "--disable-background-networking",
+                "--disable-component-update",
+                "--disable-sync",
+                "--metrics-recording-only",
+                "--mute-audio",
+                "--user-data-dir=" + profile,
+                "--virtual-time-budget=42000",
+                "--dump-dom",
+                page_url,
+            ]
+            result = subprocess.run(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=120,
+                check=False,
+            )
+
+        self.assertEqual(
+            result.returncode,
+            0,
+            "Chrome exited with %d: %s" % (result.returncode, result.stderr.decode("utf-8", "replace")[-1000:]),
+        )
+        dom = result.stdout.decode("utf-8", "replace")
+        self.assertIn('data-smoke-status="pass"', dom)
+        match = re.search(r'<pre id="smoke-results"[^>]*>(.*?)</pre>', dom, re.S)
+        self.assertIsNotNone(match, "smoke result element was not serialized")
+        payload = json.loads(html_module.unescape(match.group(1)))
+
+        failure_report = json.dumps(payload, indent=2, sort_keys=True)[:5000]
+        self.assertTrue(payload["pass"], failure_report)
+        self.assertEqual(payload["demoDurationMs"], 30000)
+        self.assertEqual(payload["scenarios"]["earlyRunning"]["state"], "running")
+        self.assertEqual(payload["scenarios"]["earlyCancel"]["state"], "cancelled")
+        self.assertEqual(payload["scenarios"]["fullCompletion"]["state"], "completed")
+        self.assertEqual(payload["scenarios"]["fullCompletion"]["progressWidth"], "100%")
+        self.assertGreaterEqual(payload["scenarios"]["fullCompletion"]["logItems"], 6)
+        self.assertEqual(payload["consoleErrors"], [])
+        self.assertEqual(payload["externalRequests"], [])
+        self.assertTrue(all(check["pass"] for check in payload["checks"]), failure_report)
+
+
+class OfflinePrivacyHygieneTests(unittest.TestCase):
+    def project_files(self):
+        skipped_parts = {".git", "__pycache__", ".pytest_cache"}
+        skipped_suffixes = {".stl", ".pyc"}
+        for path in sorted(ROOT.rglob("*")):
+            if not path.is_file():
+                continue
+            relative_parts = path.relative_to(ROOT).parts
+            if any(part in skipped_parts for part in relative_parts):
+                continue
+            if path.suffix in skipped_suffixes:
+                continue
+            yield path
+
+    def test_static_files_are_ascii_private_and_offline(self):
+        email_pattern = re.compile(
+            r"[A-Za-z0-9._%+-]+" + chr(64) + r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+        )
+        url_pattern = re.compile(r"https?" + r"://", re.IGNORECASE)
+        personal_markers = ["/" + "Users/", "/" + "home/", "\\" + "Users\\"]
+        local_marker = "." + "local"
+        violations = []
+
+        for path in self.project_files():
+            relative = str(path.relative_to(ROOT))
+            raw = path.read_bytes()
+            try:
+                text = raw.decode("ascii")
+            except UnicodeDecodeError:
+                violations.append(relative + ": non-ASCII byte")
+                continue
+            for marker in personal_markers:
+                if marker in text:
+                    violations.append(relative + ": personal path marker")
+            if local_marker in text:
+                violations.append(relative + ": local machine metadata marker")
+            if email_pattern.search(text):
+                violations.append(relative + ": email-like string")
+            network_text = text.replace("http" + "://www.w3.org/2000/svg", "")
+            if url_pattern.search(network_text):
+                violations.append(relative + ": external URL or CDN reference")
+
+        self.assertEqual(violations, [])
+
+    def test_html_resources_are_local_or_data_only(self):
+        page = (ROOT / "index.html").read_text(encoding="ascii")
+        references = re.findall(r"(?:src|href)=[\"']([^\"']+)[\"']", page)
+        bad = []
+        for reference in references:
+            if reference.startswith("data:"):
+                continue
+            if reference.startswith("//") or re.match(r"https?" + r"://", reference, re.I):
+                bad.append(reference)
+        self.assertEqual(bad, [])
+
+    def test_git_identity_is_neutral_not_machine_local(self):
+        self.assertTrue((ROOT / ".git").is_dir(), "local git repository is missing")
+        expected_name = "Devin"
+        expected_email = (
+            "158243242+devin-ai-integration[bot]" + chr(64) + "users.noreply.github.com"
+        )
+        metadata = subprocess.check_output(
+            ["git", "log", "-1", "--format=%an%n%ae%n%cn%n%ce"],
+            cwd=str(ROOT),
+            text=True,
+        ).splitlines()
+        self.assertEqual(metadata, [expected_name, expected_email, expected_name, expected_email])
+        self.assertNotIn("." + "local", "\n".join(metadata))
+
+    def test_upload_pack_has_real_photo_placeholders_and_prompt_bullets(self):
+        upload_pack = (ROOT / "MAKERWORLD_UPLOAD_PACK.md").read_text(encoding="ascii")
+        for index in range(1, 4):
+            placeholder = "[INSERT REAL PRINTED PHOTO %d]" % index
+            self.assertEqual(upload_pack.count(placeholder), 1)
+        self.assertIn("student prompt bullets", upload_pack)
+        self.assertIn("Do not invent print photos", upload_pack)
+
+
+if __name__ == "__main__":
+    unittest.main()

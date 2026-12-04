@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WireCut Pro Jumper Wire Jig</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body data-smoke-status="pending">
+  <header class="site-header">
+    <div>
+      <p class="eyebrow">Zero-support electronics bench jig</p>
+      <h1>WireCut Pro</h1>
+      <p class="lede">A 135 x 36 x 16 mm repeatable cut and strip length jig for breadboard jumper wires and 2-8 mm heat-shrink tubing, with indexed stops from 10 to 100 mm.</p>
+    </div>
+    <div class="spec-card" aria-label="key specifications">
+      <strong>2.54 mm grid</strong>
+      <span>22-14 AWG wire</span>
+      <span>5, 7, 10, 12 mm strip steps</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="panel" aria-labelledby="jumper-title">
+      <div class="panel-heading">
+        <div>
+          <p class="eyebrow">Breadboard length calculator</p>
+          <h2 id="jumper-title">Hole span to exact cut length</h2>
+        </div>
+        <div class="control-row compact-control">
+          <label for="pitchInput">Pitch intervals</label>
+          <input id="pitchInput" type="range" min="1" max="40" step="1" value="8">
+          <input id="pitchNumber" type="number" min="1" max="40" step="1" value="8" aria-label="breadboard pitch intervals">
+        </div>
+      </div>
+
+      <div class="calculator-grid">
+        <form class="calc-form" onsubmit="return false;">
+          <label>Strip-length step
+            <select id="stripSelect">
+              <option value="5">5.0 mm strip</option>
+              <option value="7" selected>7.0 mm strip</option>
+              <option value="10">10.0 mm strip</option>
+              <option value="12">12.0 mm strip</option>
+            </select>
+          </label>
+          <label>Bend allowance per end
+            <input id="bendInput" type="number" min="0" max="3" step="0.05" value="0.60">
+          </label>
+          <label>Wire AWG
+            <select id="awgSelect">
+              <option value="22">22 AWG</option>
+              <option value="20">20 AWG</option>
+              <option value="18">18 AWG</option>
+              <option value="16">16 AWG</option>
+              <option value="14">14 AWG</option>
+            </select>
+          </label>
+          <p class="note">Formula: cut length = pitch intervals x 2.54 mm + 2 x strip length + 2 x bend allowance. The pitch interval count is the number of 2.54 mm grid steps between the two plugged-in holes.</p>
+        </form>
+
+        <div class="readout-stack" aria-live="polite">
+          <div class="readout"><span>Hole-center span</span><strong id="spanOut">20.32 mm</strong></div>
+          <div class="readout"><span>Total end allowance</span><strong id="allowanceOut">15.20 mm</strong></div>
+          <div class="readout"><span>Exact wire cut length</span><strong id="cutOut">35.52 mm</strong></div>
+          <div class="readout"><span>Nearest indexed stop</span><strong id="stopOut">40 mm</strong></div>
+          <div class="readout"><span>Stop difference</span><strong id="stopDeltaOut">+4.48 mm</strong></div>
+        </div>
+      </div>
+
+      <div class="svg-grid">
+        <svg id="railSvg" class="rail-svg" viewBox="0 0 920 300" role="img" aria-labelledby="railTitle railDesc">
+          <title id="railTitle">WireCut Pro rail top view</title>
+          <desc id="railDesc">Graduated rail with two V channels, indexed stop notches, and the selected stop highlighted.</desc>
+          <rect class="svg-bg" x="0" y="0" width="920" height="300"></rect>
+          <g id="railLayer"></g>
+        </svg>
+        <svg id="boardSvg" class="board-svg" viewBox="0 0 920 170" role="img" aria-labelledby="boardTitle boardDesc">
+          <title id="boardTitle">Breadboard hole-span diagram</title>
+          <desc id="boardDesc">Breadboard holes on a 2.54 mm pitch with the selected jumper span drawn as a wire.</desc>
+          <rect class="svg-bg" x="0" y="0" width="920" height="170"></rect>
+          <g id="boardLayer"></g>
+        </svg>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="shrink-title">
+      <div class="panel-heading">
+        <div>
+          <p class="eyebrow">Heat-shrink setup</p>
+          <h2 id="shrink-title">Diameter ratio and cut-length selector</h2>
+        </div>
+      </div>
+      <div class="calculator-grid">
+        <form class="calc-form" onsubmit="return false;">
+          <label>Nominal tubing diameter
+            <select id="tubeSelect">
+              <option value="2">2.0 mm</option>
+              <option value="3">3.0 mm</option>
+              <option value="4" selected>4.0 mm</option>
+              <option value="5">5.0 mm</option>
+              <option value="6">6.0 mm</option>
+              <option value="8">8.0 mm</option>
+            </select>
+          </label>
+          <label>Shrink ratio
+            <select id="ratioSelect">
+              <option value="2" selected>2:1</option>
+              <option value="3">3:1</option>
+              <option value="4">4:1</option>
+            </select>
+          </label>
+          <label>Wire or bundle diameter
+            <input id="bundleInput" type="number" min="0.5" max="7.5" step="0.1" value="1.6">
+          </label>
+          <label>Overlap per end
+            <input id="overlapInput" type="number" min="2" max="12" step="0.5" value="4">
+          </label>
+        </form>
+        <div class="readout-stack" aria-live="polite">
+          <div class="readout"><span>Recovered diameter</span><strong id="recoveredOut">2.00 mm</strong></div>
+          <div class="readout"><span>Radial fit clearance</span><strong id="fitOut">0.20 mm</strong></div>
+          <div class="readout"><span>Splice coverage length</span><strong id="coverageOut">18.00 mm</strong></div>
+          <div class="readout"><span>Nearest indexed shrink cut</span><strong id="shrinkStopOut">20 mm</strong></div>
+          <p id="shrinkWarning" class="warning" role="status"></p>
+        </div>
+      </div>
+      <svg id="shrinkSvg" class="shrink-svg" viewBox="0 0 920 210" role="img" aria-labelledby="shrinkSvgTitle shrinkSvgDesc">
+        <title id="shrinkSvgTitle">Heat-shrink diameter diagram</title>
+        <desc id="shrinkSvgDesc">Nominal tube, recovered tube, and wire bundle diameters drawn to scale.</desc>
+        <rect class="svg-bg" x="0" y="0" width="920" height="210"></rect>
+        <g id="shrinkLayer"></g>
+      </svg>
+    </section>
+
+    <section class="panel demo-panel" aria-labelledby="demo-title">
+      <div class="panel-heading">
+        <div>
+          <p class="eyebrow">One-click verification</p>
+          <h2 id="demo-title">30-second Judge Demo</h2>
+        </div>
+        <div class="demo-actions">
+          <button id="startDemo" type="button">Start 30 s demo</button>
+          <button id="cancelDemo" type="button" class="secondary" disabled>Cancel</button>
+        </div>
+      </div>
+      <div class="progress-shell" aria-label="judge demo progress">
+        <div id="demoProgress" class="progress-bar" style="width: 0%;"></div>
+      </div>
+      <div class="demo-status-row">
+        <span>Status: <strong id="demoState">idle</strong></span>
+        <span id="demoClock">0.0 / 30.0 s</span>
+      </div>
+      <ol id="demoLog" class="demo-log"></ol>
+    </section>
+  </main>
+
+  <footer>
+    <p>Offline single-page companion. No external fonts, scripts, images, analytics, or network calls.</p>
+  </footer>
+
+  <pre id="smoke-results" hidden></pre>
+  <script src="app.js"></script>
+</body>
+</html>

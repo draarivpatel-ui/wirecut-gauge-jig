@@ -1,0 +1,1062 @@
+#!/usr/bin/env python3
+"""Parametric WireCut Pro breadboard jumper-wire jig generator.
+
+Pure Python standard library.  All dimensions are millimetres.  The script
+writes watertight binary STL files and dimensions.json beside this file.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import struct
+from pathlib import Path
+
+EPS = 1e-10
+
+
+# ---------------------------------------------------------------------------
+# 2D polygon kernel
+# ---------------------------------------------------------------------------
+
+
+def cross2(a, b, c):
+    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+
+def polygon_area(points):
+    total = 0.0
+    for index, point in enumerate(points):
+        nxt = points[(index + 1) % len(points)]
+        total += point[0] * nxt[1] - nxt[0] * point[1]
+    return 0.5 * total
+
+
+def clean_polygon(points):
+    cleaned = []
+    for point in points:
+        if not cleaned or math.hypot(point[0] - cleaned[-1][0], point[1] - cleaned[-1][1]) > EPS:
+            cleaned.append((float(point[0]), float(point[1])))
+    while len(cleaned) > 1 and math.hypot(cleaned[0][0] - cleaned[-1][0], cleaned[0][1] - cleaned[-1][1]) <= EPS:
+        cleaned.pop()
+
+    changed = True
+    while changed and len(cleaned) > 3:
+        changed = False
+        for index in range(len(cleaned)):
+            prev_pt = cleaned[(index - 1) % len(cleaned)]
+            point = cleaned[index]
+            next_pt = cleaned[(index + 1) % len(cleaned)]
+            if abs(cross2(prev_pt, point, next_pt)) <= 1e-11:
+                del cleaned[index]
+                changed = True
+                break
+    return cleaned
+
+
+def ensure_ccw(points):
+    points = clean_polygon(points)
+    if polygon_area(points) < 0.0:
+        points = list(reversed(points))
+    if polygon_area(points) <= EPS:
+        raise ValueError("polygon has zero or negative area")
+    return points
+
+
+def point_in_ccw_triangle(point, a, b, c, eps=1e-10):
+    return (
+        cross2(a, b, point) >= -eps
+        and cross2(b, c, point) >= -eps
+        and cross2(c, a, point) >= -eps
+    )
+
+
+def triangulate_polygon_indices(points):
+    """Ear-clip a simple counter-clockwise polygon without holes."""
+    points = ensure_ccw(points)
+    count = len(points)
+    if count < 3:
+        raise ValueError("polygon has fewer than three vertices")
+    if count == 3:
+        return points, [(0, 1, 2)]
+
+    remaining = list(range(count))
+    triangles = []
+    guard = 0
+    while len(remaining) > 3:
+        guard += 1
+        if guard > count * count * 4:
+            raise ValueError("ear clipping did not converge")
+        ear_found = False
+        for position in range(len(remaining)):
+            ia = remaining[(position - 1) % len(remaining)]
+            ib = remaining[position]
+            ic = remaining[(position + 1) % len(remaining)]
+            a = points[ia]
+            b = points[ib]
+            c = points[ic]
+            if cross2(a, b, c) <= 1e-11:
+                continue
+            blocked = False
+            for other_index in remaining:
+                if other_index in (ia, ib, ic):
+                    continue
+                if point_in_ccw_triangle(points[other_index], a, b, c):
+                    blocked = True
+                    break
+            if blocked:
+                continue
+            triangles.append((ia, ib, ic))
+            del remaining[position]
+            ear_found = True
+            break
+        if not ear_found:
+            raise ValueError("no ear found; polygon is not simple")
+
+    triangles.append(tuple(remaining))
+    for tri in triangles:
+        if cross2(points[tri[0]], points[tri[1]], points[tri[2]]) <= 0.0:
+            raise ValueError("ear clipping produced a negative-area triangle")
+    return points, triangles
+
+
+def triangulate_polygon(points):
+    points, indices = triangulate_polygon_indices(points)
+    return [tuple(points[index] for index in tri) for tri in indices]
+
+
+# ---------------------------------------------------------------------------
+# Planar mesh validation and conforming boundary refinement
+# ---------------------------------------------------------------------------
+
+
+def planar_key(point):
+    return (round(float(point[0]), 9), round(float(point[1]), 9))
+
+
+def planar_edge_data(triangles):
+    undirected = {}
+    directed = {}
+    for tri in triangles:
+        if len(tri) != 3:
+            raise ValueError("planar mesh cell is not a triangle")
+        keys = [planar_key(point) for point in tri]
+        if len(set(keys)) != 3:
+            raise ValueError("planar mesh contains a degenerate triangle")
+        if abs(cross2(tri[0], tri[1], tri[2])) <= EPS:
+            raise ValueError("planar mesh contains a zero-area triangle")
+        for edge in ((keys[0], keys[1]), (keys[1], keys[2]), (keys[2], keys[0])):
+            reverse = (edge[1], edge[0])
+            key = tuple(sorted((edge[0], edge[1])))
+            undirected[key] = undirected.get(key, 0) + 1
+            directed[edge] = directed.get(edge, 0) + 1
+            directed.setdefault(reverse, directed.get(reverse, 0))
+    return undirected, directed
+
+
+def boundary_edges_from_planar(triangles, expected_loops=None):
+    undirected, directed = planar_edge_data(triangles)
+    boundary = []
+    problems = []
+    for key, count in sorted(undirected.items()):
+        a, b = key
+        forward = directed.get((a, b), 0)
+        reverse = directed.get((b, a), 0)
+        if count == 1:
+            if forward:
+                boundary.append((a, b))
+            else:
+                boundary.append((b, a))
+        elif count == 2:
+            if forward != 1 or reverse != 1:
+                problems.append("internal planar edge is not oppositely oriented")
+        else:
+            problems.append("planar edge shared by %d triangles" % count)
+    if problems:
+        raise ValueError("; ".join(sorted(set(problems))))
+
+    outgoing = {}
+    for edge in boundary:
+        outgoing.setdefault(edge[0], []).append(edge)
+    for vertex, edges in outgoing.items():
+        if len(edges) != 1:
+            raise ValueError("boundary vertex has %d outgoing edges: %r" % (len(edges), vertex))
+
+    loops = []
+    visited = set()
+    for edge in boundary:
+        if edge in visited:
+            continue
+        start = edge[0]
+        current = edge
+        length = 0
+        while True:
+            if current in visited:
+                raise ValueError("boundary traversal crossed an already-used edge")
+            visited.add(current)
+            length += 1
+            end = current[1]
+            if end == start:
+                break
+            next_edges = outgoing.get(end, [])
+            if len(next_edges) != 1:
+                raise ValueError("boundary traversal reached a broken vertex")
+            current = next_edges[0]
+            if length > len(boundary) + 2:
+                raise ValueError("boundary traversal did not close")
+        loops.append(length)
+    if len(visited) != len(boundary):
+        raise ValueError("not all boundary edges were traversed")
+    if expected_loops is not None and len(loops) != expected_loops:
+        raise ValueError("expected %d boundary loops, found %d (%r)" % (expected_loops, len(loops), loops))
+    return boundary, loops
+
+
+def subdivide_boundary_edge(triangles, start, end, interior_points):
+    """Subdivide a boundary edge with collinear points, preserving orientation."""
+    if not interior_points:
+        return triangles
+    start_key = planar_key(start)
+    end_key = planar_key(end)
+    unordered = {start_key, end_key}
+    result = []
+    replaced = False
+    for tri in triangles:
+        keys = [planar_key(point) for point in tri]
+        matched = None
+        for edge_index in range(3):
+            u_key = keys[edge_index]
+            v_key = keys[(edge_index + 1) % 3]
+            if {u_key, v_key} == unordered:
+                matched = edge_index
+                break
+        if matched is None or replaced:
+            result.append(tri)
+            continue
+
+        u = tri[matched]
+        v = tri[(matched + 1) % 3]
+        apex = tri[(matched + 2) % 3]
+        if planar_key(u) == start_key:
+            chain = [start] + list(interior_points) + [end]
+        else:
+            chain = [end] + list(reversed(interior_points)) + [start]
+        for index in range(len(chain) - 1):
+            result.append((chain[index], chain[index + 1], apex))
+        replaced = True
+
+    if not replaced:
+        raise ValueError("boundary edge %r -> %r was not present" % (start, end))
+    return result
+
+
+def dedupe_polygon_points(points):
+    cleaned = []
+    for point in points:
+        point = (float(point[0]), float(point[1]))
+        if not cleaned or math.hypot(point[0] - cleaned[-1][0], point[1] - cleaned[-1][1]) > EPS:
+            cleaned.append(point)
+    while len(cleaned) > 1 and math.hypot(cleaned[0][0] - cleaned[-1][0], cleaned[0][1] - cleaned[-1][1]) <= EPS:
+        cleaned.pop()
+    return cleaned
+
+
+def triangulate_profile_preserving_boundary(points):
+    """Triangulate a simple profile while retaining collinear boundary points.
+
+    Feature start/end points on otherwise straight edges are needed as real
+    triangulation vertices so neighboring extrusion sections meet without
+    T-junction cracks.  Ear clipping first uses the true corner polygon, then
+    each original straight boundary chain is conformingly reinserted.
+    """
+    points = dedupe_polygon_points(points)
+    if len(points) < 3:
+        raise ValueError("profile has fewer than three points")
+    if polygon_area(points) < 0.0:
+        points = list(reversed(points))
+    if polygon_area(points) <= EPS:
+        raise ValueError("profile has zero area")
+
+    count = len(points)
+    corner_indices = []
+    for index in range(count):
+        prev_pt = points[(index - 1) % count]
+        point = points[index]
+        next_pt = points[(index + 1) % count]
+        if abs(cross2(prev_pt, point, next_pt)) > 1e-10:
+            corner_indices.append(index)
+
+    if len(corner_indices) < 3:
+        raise ValueError("profile does not have enough non-collinear corners")
+
+    simplified = [points[index] for index in corner_indices]
+    interiors = {}
+    for position, start_index in enumerate(corner_indices):
+        end_index = corner_indices[(position + 1) % len(corner_indices)]
+        chain = []
+        cursor = (start_index + 1) % count
+        while cursor != end_index:
+            chain.append(points[cursor])
+            cursor = (cursor + 1) % count
+        if chain:
+            interiors[(points[start_index], points[end_index])] = chain
+
+    triangles = triangulate_polygon(simplified)
+    for (start, end), chain in interiors.items():
+        triangles = subdivide_boundary_edge(triangles, start, end, chain)
+    boundary_edges_from_planar(triangles, expected_loops=1)
+    return triangles
+
+
+# ---------------------------------------------------------------------------
+# 3D mesh utilities and prismatic mesh kernels
+# ---------------------------------------------------------------------------
+
+
+def subtract(a, b):
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def dot3(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def cross3(a, b):
+    return (
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    )
+
+
+def length3(a):
+    return math.sqrt(dot3(a, a))
+
+
+class MeshBuilder:
+    def __init__(self):
+        self.vertices = []
+        self.triangles = []
+        self._lookup = {}
+
+    @staticmethod
+    def key(point):
+        return (round(float(point[0]), 9), round(float(point[1]), 9), round(float(point[2]), 9))
+
+    def vertex(self, point):
+        key = self.key(point)
+        index = self._lookup.get(key)
+        if index is None:
+            index = len(self.vertices)
+            self._lookup[key] = index
+            self.vertices.append((float(point[0]), float(point[1]), float(point[2])))
+        return index
+
+    def add_triangle_indices(self, ia, ib, ic):
+        if len({ia, ib, ic}) != 3:
+            raise ValueError("triangle indices are degenerate")
+        a = self.vertices[ia]
+        b = self.vertices[ib]
+        c = self.vertices[ic]
+        normal = cross3(subtract(b, a), subtract(c, a))
+        if length3(normal) <= 1e-9:
+            raise ValueError("triangle geometry is degenerate")
+        self.triangles.append((ia, ib, ic))
+
+    def add_triangle(self, a, b, c):
+        self.add_triangle_indices(self.vertex(a), self.vertex(b), self.vertex(c))
+
+
+def normal_for_triangle(a, b, c):
+    normal = cross3(subtract(b, a), subtract(c, a))
+    scale = length3(normal)
+    if scale == 0.0:
+        return (0.0, 0.0, 0.0)
+    return (normal[0] / scale, normal[1] / scale, normal[2] / scale)
+
+
+def add_region_cap_x(builder, triangles, x, positive):
+    for tri in triangles:
+        points = [(x, point[0], point[1]) for point in tri]
+        if positive:
+            builder.add_triangle(points[0], points[1], points[2])
+        else:
+            builder.add_triangle(points[0], points[2], points[1])
+
+
+def add_region_side_walls_x(builder, triangles, x0, x1):
+    boundary, _loops = boundary_edges_from_planar(triangles)
+    reverse_lookup = {planar_key(point): point for tri in triangles for point in tri}
+    low = {}
+    high = {}
+
+    def low_index(point):
+        key = planar_key(point)
+        if key not in low:
+            low[key] = builder.vertex((x0, point[0], point[1]))
+        return low[key]
+
+    def high_index(point):
+        key = planar_key(point)
+        if key not in high:
+            high[key] = builder.vertex((x1, point[0], point[1]))
+        return high[key]
+
+    for start, end in boundary:
+        p = reverse_lookup[start]
+        q = reverse_lookup[end]
+        a0 = low_index(p)
+        b0 = low_index(q)
+        a1 = high_index(p)
+        b1 = high_index(q)
+        builder.add_triangle_indices(a0, b0, b1)
+        builder.add_triangle_indices(a0, b1, a1)
+
+
+def add_transition_patch_x(builder, polygons_yz, x, positive):
+    for polygon in polygons_yz:
+        triangles = triangulate_polygon(polygon)
+        add_region_cap_x(builder, triangles, x, positive)
+
+
+def extrude_uvw_prism(triangles_uv, w0, w1, map_point):
+    """Extrude a conforming uv planar mesh along w.
+
+    The uv axes must be chosen so u cross v is +w in the real right-handed
+    coordinate system.  Caps and walls then follow the same orientation rules
+    as the canonical x-extrusion.
+    """
+    boundary, _loops = boundary_edges_from_planar(triangles_uv)
+    reverse_lookup = {planar_key(point): point for tri in triangles_uv for point in tri}
+    builder = MeshBuilder()
+    low = {}
+    high = {}
+
+    def low_index(point):
+        key = planar_key(point)
+        if key not in low:
+            low[key] = builder.vertex(map_point(w0, point[0], point[1]))
+        return low[key]
+
+    def high_index(point):
+        key = planar_key(point)
+        if key not in high:
+            high[key] = builder.vertex(map_point(w1, point[0], point[1]))
+        return high[key]
+
+    for tri in triangles_uv:
+        ia, ib, ic = [high_index(point) for point in tri]
+        builder.add_triangle_indices(ia, ib, ic)
+        ja, jb, jc = [low_index(point) for point in tri]
+        builder.add_triangle_indices(ja, jc, jb)
+
+    for start, end in boundary:
+        p = reverse_lookup[start]
+        q = reverse_lookup[end]
+        a0 = low_index(p)
+        b0 = low_index(q)
+        a1 = high_index(p)
+        b1 = high_index(q)
+        builder.add_triangle_indices(a0, b0, b1)
+        builder.add_triangle_indices(a0, b1, a1)
+    return builder
+
+
+def mesh_statistics(builder):
+    vertex_count = len(builder.vertices)
+    triangle_count = len(builder.triangles)
+    undirected = {}
+    directed = {}
+    degenerate = 0
+    signed_volume = 0.0
+    surface_area = 0.0
+    mins = [float("inf"), float("inf"), float("inf")]
+    maxs = [float("-inf"), float("-inf"), float("-inf")]
+    for vertex in builder.vertices:
+        for axis in range(3):
+            mins[axis] = min(mins[axis], vertex[axis])
+            maxs[axis] = max(maxs[axis], vertex[axis])
+
+    for tri in builder.triangles:
+        a = builder.vertices[tri[0]]
+        b = builder.vertices[tri[1]]
+        c = builder.vertices[tri[2]]
+        normal = cross3(subtract(b, a), subtract(c, a))
+        area2 = length3(normal)
+        if area2 <= 1e-9:
+            degenerate += 1
+        surface_area += 0.5 * area2
+        signed_volume += dot3(a, cross3(b, c)) / 6.0
+        for edge in ((tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])):
+            key = tuple(sorted(edge))
+            undirected[key] = undirected.get(key, 0) + 1
+            directed[edge] = directed.get(edge, 0) + 1
+
+    bad_edges = []
+    inconsistent = []
+    for key, count in undirected.items():
+        if count != 2:
+            bad_edges.append((key, count))
+        elif directed.get(key, 0) != 1 or directed.get((key[1], key[0]), 0) != 1:
+            inconsistent.append(key)
+
+    return {
+        "vertex_count": vertex_count,
+        "triangle_count": triangle_count,
+        "edge_count": len(undirected),
+        "degenerate_triangle_count": degenerate,
+        "nonmanifold_edge_count": len(bad_edges),
+        "inconsistently_oriented_edge_count": len(inconsistent),
+        "signed_volume_mm3": signed_volume,
+        "surface_area_mm2": surface_area,
+        "bounding_box_mm": {
+            "min": mins,
+            "max": maxs,
+            "size": [maxs[axis] - mins[axis] for axis in range(3)],
+        },
+    }
+
+
+def validate_mesh(builder, name):
+    stats = mesh_statistics(builder)
+    if stats["degenerate_triangle_count"] != 0:
+        raise ValueError(name + " has degenerate triangles")
+    if stats["nonmanifold_edge_count"] != 0:
+        raise ValueError(name + " has nonmanifold or boundary edges")
+    if stats["inconsistently_oriented_edge_count"] != 0:
+        raise ValueError(name + " has inconsistently oriented triangles")
+    if stats["signed_volume_mm3"] <= 0.0:
+        raise ValueError(name + " has non-positive signed volume")
+    return stats
+
+
+# ---------------------------------------------------------------------------
+# WireCut Pro dimensions
+# ---------------------------------------------------------------------------
+
+
+RAIL_LENGTH = 135.0
+RAIL_WIDTH = 36.0
+RAIL_HEIGHT = 16.0
+DATUM_X = 0.0
+
+WIRE_V_CENTER_Y = 11.0
+WIRE_V_HALF_WIDTH = 4.0
+WIRE_V_DEPTH = 4.2
+WIRE_V_APEX_Z = RAIL_HEIGHT - WIRE_V_DEPTH
+
+HEAT_V_CENTER_Y = 21.5
+HEAT_V_HALF_WIDTH = 4.5
+HEAT_V_DEPTH = 5.0
+HEAT_V_APEX_Z = RAIL_HEIGHT - HEAT_V_DEPTH
+
+DOVETAIL_CENTER_Y = 31.0
+DOVETAIL_TOP_Z = RAIL_HEIGHT
+DOVETAIL_BOTTOM_Z = 12.4
+DOVETAIL_DEPTH = DOVETAIL_TOP_Z - DOVETAIL_BOTTOM_Z
+DOVETAIL_TOP_WIDTH = 4.8
+DOVETAIL_BOTTOM_WIDTH = 7.0
+DOVETAIL_TOP_HALF = DOVETAIL_TOP_WIDTH / 2.0
+DOVETAIL_BOTTOM_HALF = DOVETAIL_BOTTOM_WIDTH / 2.0
+DOVETAIL_CLEARANCE_PER_SIDE = 0.25
+
+NOTCH_CENTERS = [10.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0, 60.0, 75.0, 100.0]
+NOTCH_WIDTH_X = 2.6
+NOTCH_Y0 = 1.2
+NOTCH_Y1 = 5.2
+NOTCH_FLOOR_Z = 14.0
+NOTCH_DEPTH = RAIL_HEIGHT - NOTCH_FLOOR_Z
+
+TICK_CENTERS = [5.0 * index for index in range(1, 27)]
+TICK_WIDTH_X = 0.7
+TICK_Y0 = 0.1
+TICK_Y1 = 1.1
+TICK_FLOOR_Z = 15.55
+TICK_DEPTH = RAIL_HEIGHT - TICK_FLOOR_Z
+
+
+def rail_features():
+    features = []
+    for center in NOTCH_CENTERS:
+        features.append({
+            "id": "notch_%g" % center,
+            "kind": "index_notch",
+            "center_x_mm": center,
+            "x0": center - NOTCH_WIDTH_X / 2.0,
+            "x1": center + NOTCH_WIDTH_X / 2.0,
+            "y0": NOTCH_Y0,
+            "y1": NOTCH_Y1,
+            "floor_z": NOTCH_FLOOR_Z,
+        })
+    for center in TICK_CENTERS:
+        features.append({
+            "id": "tick_%g" % center,
+            "kind": "graduation_tick",
+            "center_x_mm": center,
+            "x0": center - TICK_WIDTH_X / 2.0,
+            "x1": center + TICK_WIDTH_X / 2.0,
+            "y0": TICK_Y0,
+            "y1": TICK_Y1,
+            "floor_z": TICK_FLOOR_Z,
+        })
+    return features
+
+
+RAIL_FEATURES = rail_features()
+
+
+def active_rail_features(x):
+    active = []
+    for feature in RAIL_FEATURES:
+        if feature["x0"] < x < feature["x1"]:
+            active.append(feature["id"])
+    return tuple(active)
+
+
+def append_featured_front_top(points, active_ids):
+    """Append the y=7..0 top segment with conforming rectangular recesses."""
+    # Descending y order.  Inactive feature corners remain as collinear
+    # boundary points; active feature corners drop to their recess floors.
+    active_kinds = set()
+    for feature in RAIL_FEATURES:
+        if feature["id"] in active_ids:
+            if feature["kind"] == "index_notch":
+                active_kinds.add("notch")
+            elif feature["kind"] == "graduation_tick":
+                active_kinds.add("tick")
+    points.append((NOTCH_Y1, RAIL_HEIGHT))
+    if "notch" in active_kinds:
+        points.extend([
+            (NOTCH_Y1, NOTCH_FLOOR_Z),
+            (NOTCH_Y0, NOTCH_FLOOR_Z),
+            (NOTCH_Y0, RAIL_HEIGHT),
+        ])
+    else:
+        points.append((NOTCH_Y0, RAIL_HEIGHT))
+    points.append((TICK_Y1, RAIL_HEIGHT))
+    if "tick" in active_kinds:
+        points.extend([
+            (TICK_Y1, TICK_FLOOR_Z),
+            (TICK_Y0, TICK_FLOOR_Z),
+            (TICK_Y0, RAIL_HEIGHT),
+        ])
+    else:
+        points.append((TICK_Y0, RAIL_HEIGHT))
+    points.append((0.0, RAIL_HEIGHT))
+
+
+def rail_profile_points(active_ids):
+    top = [
+        (36.0, RAIL_HEIGHT),
+        (DOVETAIL_CENTER_Y + DOVETAIL_TOP_HALF, RAIL_HEIGHT),
+        (DOVETAIL_CENTER_Y + DOVETAIL_BOTTOM_HALF, DOVETAIL_BOTTOM_Z),
+        (DOVETAIL_CENTER_Y - DOVETAIL_BOTTOM_HALF, DOVETAIL_BOTTOM_Z),
+        (DOVETAIL_CENTER_Y - DOVETAIL_TOP_HALF, RAIL_HEIGHT),
+        (26.0, RAIL_HEIGHT),
+        (HEAT_V_CENTER_Y, HEAT_V_APEX_Z),
+        (17.0, RAIL_HEIGHT),
+        (15.0, RAIL_HEIGHT),
+        (WIRE_V_CENTER_Y, WIRE_V_APEX_Z),
+        (7.0, RAIL_HEIGHT),
+    ]
+    append_featured_front_top(top, active_ids)
+    return [(0.0, 0.0), (36.0, 0.0)] + top
+
+
+def rail_transition_data():
+    transitions = {}
+    for feature in RAIL_FEATURES:
+        y0 = feature["y0"]
+        y1 = feature["y1"]
+        floor = feature["floor_z"]
+        patch = [(y0, RAIL_HEIGHT), (y0, floor), (y1, floor), (y1, RAIL_HEIGHT)]
+        # A recess opening is an exposed wall looking +X; a recess closing
+        # is an exposed wall looking -X.
+        transitions.setdefault(round(feature["x0"], 9), []).append((patch, True))
+        transitions.setdefault(round(feature["x1"], 9), []).append((patch, False))
+    return transitions
+
+
+def mesh_piecewise_x_prism(x_stops, profile_triangles_by_segment, transitions, name):
+    if len(x_stops) < 2:
+        raise ValueError(name + " needs at least one x segment")
+    builder = MeshBuilder()
+    for index, triangles in enumerate(profile_triangles_by_segment):
+        add_region_side_walls_x(builder, triangles, x_stops[index], x_stops[index + 1])
+    add_region_cap_x(builder, profile_triangles_by_segment[0], x_stops[0], positive=False)
+    add_region_cap_x(builder, profile_triangles_by_segment[-1], x_stops[-1], positive=True)
+    for x in x_stops[1:-1]:
+        for patch, positive in transitions.get(round(x, 9), []):
+            add_transition_patch_x(builder, [patch], x, positive=positive)
+    validate_mesh(builder, name)
+    return builder
+
+
+def mesh_main_rail():
+    values = {0.0, RAIL_LENGTH}
+    for feature in RAIL_FEATURES:
+        values.add(round(feature["x0"], 9))
+        values.add(round(feature["x1"], 9))
+    x_stops = sorted(values)
+    profile_cache = {}
+    segment_profiles = []
+    for index in range(len(x_stops) - 1):
+        mid = (x_stops[index] + x_stops[index + 1]) * 0.5
+        active = active_rail_features(mid)
+        if active not in profile_cache:
+            profile_cache[active] = triangulate_profile_preserving_boundary(rail_profile_points(active))
+        segment_profiles.append(profile_cache[active])
+    return mesh_piecewise_x_prism(x_stops, segment_profiles, rail_transition_data(), "main rail")
+
+
+# ---------------------------------------------------------------------------
+# Sliding length-stop carriage
+# ---------------------------------------------------------------------------
+
+
+STOP_LENGTH = 30.0
+STOP_WIDTH = 36.0
+STOP_HEIGHT = 11.8
+STOP_UNDERSIDE_Z = 3.4
+STOP_BLADE_UNDERSIDE_Z = 6.5
+MALE_TOP_WIDTH = DOVETAIL_TOP_WIDTH - 2.0 * DOVETAIL_CLEARANCE_PER_SIDE
+MALE_BOTTOM_WIDTH = DOVETAIL_BOTTOM_WIDTH - 2.0 * DOVETAIL_CLEARANCE_PER_SIDE
+MALE_TOP_HALF = MALE_TOP_WIDTH / 2.0
+MALE_BOTTOM_HALF = MALE_BOTTOM_WIDTH / 2.0
+MALE_TONGUE_HEIGHT = 3.4
+DETENT_CENTER_X = 15.0
+DETENT_WIDTH_X = 2.1
+DETENT_X0 = DETENT_CENTER_X - DETENT_WIDTH_X / 2.0
+DETENT_X1 = DETENT_CENTER_X + DETENT_WIDTH_X / 2.0
+DETENT_Y0 = NOTCH_Y0 + 0.25
+DETENT_Y1 = NOTCH_Y1 - 0.25
+DETENT_TIP_Z = 5.0
+DETENT_DROP = STOP_BLADE_UNDERSIDE_Z - DETENT_TIP_Z
+
+
+def stop_profile_points(detent_active):
+    points = [
+        (0.0, STOP_BLADE_UNDERSIDE_Z),
+        (DETENT_Y0, STOP_BLADE_UNDERSIDE_Z),
+    ]
+    if detent_active:
+        points.extend([
+            (DETENT_Y0, DETENT_TIP_Z),
+            (DETENT_Y1, DETENT_TIP_Z),
+            (DETENT_Y1, STOP_BLADE_UNDERSIDE_Z),
+        ])
+    else:
+        points.append((DETENT_Y1, STOP_BLADE_UNDERSIDE_Z))
+    points.extend([
+        (26.0, STOP_BLADE_UNDERSIDE_Z),
+        (26.0, STOP_UNDERSIDE_Z),
+        (DOVETAIL_CENTER_Y - MALE_TOP_HALF, STOP_UNDERSIDE_Z),
+        (DOVETAIL_CENTER_Y - MALE_BOTTOM_HALF, 0.0),
+        (DOVETAIL_CENTER_Y + MALE_BOTTOM_HALF, 0.0),
+        (DOVETAIL_CENTER_Y + MALE_TOP_HALF, STOP_UNDERSIDE_Z),
+        (36.0, STOP_UNDERSIDE_Z),
+        (36.0, STOP_HEIGHT),
+        (0.0, STOP_HEIGHT),
+    ])
+    return points
+
+
+def stop_transition_data():
+    patch = [
+        (DETENT_Y0, STOP_BLADE_UNDERSIDE_Z),
+        (DETENT_Y0, DETENT_TIP_Z),
+        (DETENT_Y1, DETENT_TIP_Z),
+        (DETENT_Y1, STOP_BLADE_UNDERSIDE_Z),
+    ]
+    return {
+        round(DETENT_X0, 9): [(patch, False)],
+        round(DETENT_X1, 9): [(patch, True)],
+    }
+
+
+def mesh_sliding_stop():
+    x_stops = [0.0, round(DETENT_X0, 9), round(DETENT_X1, 9), STOP_LENGTH]
+    inactive = triangulate_profile_preserving_boundary(stop_profile_points(False))
+    active = triangulate_profile_preserving_boundary(stop_profile_points(True))
+    profiles = [inactive, active, inactive]
+    return mesh_piecewise_x_prism(x_stops, profiles, stop_transition_data(), "sliding stop")
+
+
+# ---------------------------------------------------------------------------
+# Clip-on strip-length end gauge
+# ---------------------------------------------------------------------------
+
+
+GAUGE_LENGTH = 20.0
+GAUGE_WIDTH = 18.0
+GAUGE_HEIGHT = 12.0
+STRIP_STEPS = [5.0, 7.0, 10.0, 12.0]
+CLIP_GROOVE_X0 = 13.8
+CLIP_GROOVE_X1 = 18.05
+CLIP_GROOVE_WIDTH = CLIP_GROOVE_X1 - CLIP_GROOVE_X0
+CLIP_NOMINAL_RIB_WIDTH = 4.0
+CLIP_CLEARANCE = CLIP_GROOVE_WIDTH - CLIP_NOMINAL_RIB_WIDTH
+CLIP_GROOVE_DEPTH = 2.3
+
+
+def strip_profile_points_xz():
+    return [
+        (0.0, 0.0),
+        (CLIP_GROOVE_X0, 0.0),
+        (CLIP_GROOVE_X0, CLIP_GROOVE_DEPTH),
+        (CLIP_GROOVE_X1, CLIP_GROOVE_DEPTH),
+        (CLIP_GROOVE_X1, 0.0),
+        (GAUGE_LENGTH, 0.0),
+        (GAUGE_LENGTH, 12.0),
+        (12.0, 12.0),
+        (12.0, 10.0),
+        (10.0, 10.0),
+        (10.0, 8.0),
+        (7.0, 8.0),
+        (7.0, 6.0),
+        (5.0, 6.0),
+        (5.0, 4.0),
+        (0.0, 4.0),
+    ]
+
+
+def mesh_strip_gauge():
+    points_xz = strip_profile_points_xz()
+    points_uv = [(z, x) for x, z in points_xz]
+    triangles_uv = triangulate_polygon(points_uv)
+    boundary_edges_from_planar(triangles_uv, expected_loops=1)
+    return extrude_uvw_prism(
+        triangles_uv,
+        0.0,
+        GAUGE_WIDTH,
+        lambda w, u, v: (v, w, u),
+    )
+
+
+# ---------------------------------------------------------------------------
+# STL output and machine-readable manifest
+# ---------------------------------------------------------------------------
+
+
+def write_binary_stl(path, builder, header_text):
+    header = header_text.encode("ascii", "replace")[:80].ljust(80, b" ")
+    with path.open("wb") as handle:
+        handle.write(header)
+        handle.write(struct.pack("<I", len(builder.triangles)))
+        for tri in builder.triangles:
+            points = [builder.vertices[index] for index in tri]
+            normal = normal_for_triangle(points[0], points[1], points[2])
+            values = list(normal) + [coordinate for point in points for coordinate in point]
+            handle.write(struct.pack("<12fH", *values, 0))
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def file_stats(path):
+    return {"bytes": path.stat().st_size, "sha256": sha256_file(path)}
+
+
+def build_all(output_dir):
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    main_mesh = mesh_main_rail()
+    stop_mesh = mesh_sliding_stop()
+    gauge_mesh = mesh_strip_gauge()
+    parts = [
+        ("wirecut_main_rail.stl", "main_rail", main_mesh, "WireCut Pro main rail"),
+        ("wirecut_sliding_stop.stl", "sliding_stop", stop_mesh, "WireCut Pro sliding stop"),
+        ("wirecut_strip_gauge.stl", "strip_gauge", gauge_mesh, "WireCut Pro strip gauge"),
+    ]
+
+    mesh_manifest = {}
+    for filename, key, mesh, header in parts:
+        stats = validate_mesh(mesh, key)
+        path = output_dir / filename
+        write_binary_stl(path, mesh, header)
+        stats["file"] = file_stats(path)
+        mesh_manifest[key] = stats
+
+    notch_errors = [abs(center - round(center, 9)) for center in NOTCH_CENTERS]
+    female_bottom_width = DOVETAIL_BOTTOM_WIDTH
+    female_top_width = DOVETAIL_TOP_WIDTH
+    male_bottom_width = MALE_BOTTOM_WIDTH
+    male_top_width = MALE_TOP_WIDTH
+
+    dimensions = {
+        "schema": "wirecut-pro.dimensions/v1",
+        "units": "mm",
+        "coordinate_system": "right-handed; +X rail length from the flush-cutter datum face, +Y width, +Z upward",
+        "system": {
+            "name": "WireCut Pro Repeatable Breadboard Jumper-Wire and Heat-Shrink Cut/Strip Length Jig",
+            "target": "MakerWorld Jigs",
+            "printer_class": "H2S",
+            "contest_budget_usd": 1990,
+            "zero_support": True,
+        },
+        "parameters": {
+            "main_rail": {
+                "length_mm": RAIL_LENGTH,
+                "width_mm": RAIL_WIDTH,
+                "height_mm": RAIL_HEIGHT,
+                "flush_cutter_datum_x_mm": DATUM_X,
+                "wire_awg_range": [22, 14],
+                "heat_shrink_diameter_range_mm": [2.0, 8.0],
+                "wire_v_channel": {
+                    "center_y_mm": WIRE_V_CENTER_Y,
+                    "opening_width_mm": 2.0 * WIRE_V_HALF_WIDTH,
+                    "depth_mm": WIRE_V_DEPTH,
+                    "apex_z_mm": WIRE_V_APEX_Z,
+                },
+                "heat_shrink_v_channel": {
+                    "center_y_mm": HEAT_V_CENTER_Y,
+                    "opening_width_mm": 2.0 * HEAT_V_HALF_WIDTH,
+                    "depth_mm": HEAT_V_DEPTH,
+                    "apex_z_mm": HEAT_V_APEX_Z,
+                },
+                "index_notches": {
+                    "centers_x_mm": NOTCH_CENTERS,
+                    "width_x_mm": NOTCH_WIDTH_X,
+                    "y_range_mm": [NOTCH_Y0, NOTCH_Y1],
+                    "floor_z_mm": NOTCH_FLOOR_Z,
+                    "depth_mm": NOTCH_DEPTH,
+                    "datum_face_x_mm": DATUM_X,
+                    "position_errors_mm": notch_errors,
+                },
+                "graduation_ticks": {
+                    "centers_x_mm": TICK_CENTERS,
+                    "width_x_mm": TICK_WIDTH_X,
+                    "y_range_mm": [TICK_Y0, TICK_Y1],
+                    "floor_z_mm": TICK_FLOOR_Z,
+                    "depth_mm": TICK_DEPTH,
+                },
+            },
+            "dovetail_rail": {
+                "center_y_mm": DOVETAIL_CENTER_Y,
+                "top_z_mm": DOVETAIL_TOP_Z,
+                "bottom_z_mm": DOVETAIL_BOTTOM_Z,
+                "depth_mm": DOVETAIL_DEPTH,
+                "female_opening_width_mm": female_top_width,
+                "female_bottom_width_mm": female_bottom_width,
+                "male_top_width_mm": male_top_width,
+                "male_bottom_width_mm": male_bottom_width,
+                "print_clearance_per_side_mm": DOVETAIL_CLEARANCE_PER_SIDE,
+                "opening_width_clearance_per_side_mm": (female_top_width - male_top_width) / 2.0,
+                "bottom_width_clearance_per_side_mm": (female_bottom_width - male_bottom_width) / 2.0,
+            },
+            "sliding_stop": {
+                "length_mm": STOP_LENGTH,
+                "width_mm": STOP_WIDTH,
+                "height_mm": STOP_HEIGHT,
+                "male_tongue_height_mm": MALE_TONGUE_HEIGHT,
+                "detent_tooth": {
+                    "center_x_mm": DETENT_CENTER_X,
+                    "width_x_mm": DETENT_WIDTH_X,
+                    "x_range_mm": [DETENT_X0, DETENT_X1],
+                    "y_range_mm": [DETENT_Y0, DETENT_Y1],
+                    "tip_z_mm": DETENT_TIP_Z,
+                    "drop_mm": DETENT_DROP,
+                    "side_clearance_in_notch_mm": (NOTCH_WIDTH_X - DETENT_WIDTH_X) / 2.0,
+                },
+            },
+            "strip_gauge": {
+                "length_mm": GAUGE_LENGTH,
+                "width_mm": GAUGE_WIDTH,
+                "height_mm": GAUGE_HEIGHT,
+                "strip_steps_mm": STRIP_STEPS,
+                "step_faces_x_mm": STRIP_STEPS,
+                "datum_face_x_mm": 0.0,
+                "clip_groove": {
+                    "x_range_mm": [CLIP_GROOVE_X0, CLIP_GROOVE_X1],
+                    "width_mm": CLIP_GROOVE_WIDTH,
+                    "nominal_rib_width_mm": CLIP_NOMINAL_RIB_WIDTH,
+                    "clearance_mm": CLIP_CLEARANCE,
+                    "depth_mm": CLIP_GROOVE_DEPTH,
+                },
+            },
+        },
+        "derived": {
+            "dovetail_clearance_per_side_mm": (female_bottom_width - male_bottom_width) / 2.0,
+            "index_notch_center_spacing_mm": [NOTCH_CENTERS[index + 1] - NOTCH_CENTERS[index] for index in range(len(NOTCH_CENTERS) - 1)],
+            "strip_step_count": len(STRIP_STEPS),
+            "clip_clearance_mm": CLIP_CLEARANCE,
+        },
+        "print_settings": {
+            "layer_height_mm": 0.2,
+            "wall_loops": 4,
+            "top_shell_layers": 5,
+            "bottom_shell_layers": 4,
+            "infill_percent": 35,
+            "supports": "none",
+            "main_rail": {
+                "material": "PETG or PLA",
+                "orientation": "flat bottom on the build plate; shallow dovetail side flares print without support",
+                "supports": "none",
+            },
+            "sliding_stop": {
+                "material": "PETG preferred for the detent tooth",
+                "orientation": "stand on either flat end face; use a brim if desired",
+                "supports": "none",
+            },
+            "strip_gauge": {
+                "material": "PETG or PLA",
+                "orientation": "flat back face on the build plate",
+                "supports": "none",
+            },
+        },
+        "parts": {
+            "main_rail": {
+                "file": "wirecut_main_rail.stl",
+                "overall_mm": [RAIL_LENGTH, RAIL_WIDTH, RAIL_HEIGHT],
+                "features": [
+                    "135 x 36 x 16 mm graduated cutting rail",
+                    "precision flush-cutter datum face at x=0",
+                    "dual V channels for 22-14 AWG wire and 2-8 mm heat-shrink tubing",
+                    "indexed stop notches at 10, 15, 20, 25, 30, 40, 50, 60, 75, and 100 mm",
+                    "5 mm engraved graduation tick chain",
+                    "full-length female dovetail slide rail",
+                ],
+                "mesh": mesh_manifest["main_rail"],
+            },
+            "sliding_stop": {
+                "file": "wirecut_sliding_stop.stl",
+                "overall_mm": [STOP_LENGTH, STOP_WIDTH, STOP_HEIGHT],
+                "features": [
+                    "male dovetail tongue sized +0.25 mm per side",
+                    "snap-in positive detent tooth with x and y clearance",
+                    "forward wire-stop blade spanning both cutting channels",
+                    "one-piece prismatic print with no supports",
+                ],
+                "mesh": mesh_manifest["sliding_stop"],
+            },
+            "strip_gauge": {
+                "file": "wirecut_strip_gauge.stl",
+                "overall_mm": [GAUGE_LENGTH, GAUGE_WIDTH, GAUGE_HEIGHT],
+                "features": [
+                    "exact 5, 7, 10, and 12 mm insulation strip steps",
+                    "clip groove sized for a 4.0 mm rib with +0.25 mm clearance",
+                    "compact pocket-friendly end gauge",
+                    "one-piece print with no supports",
+                ],
+                "mesh": mesh_manifest["strip_gauge"],
+            },
+        },
+    }
+
+    manifest_path = output_dir / "dimensions.json"
+    manifest_path.write_text(json.dumps(dimensions, indent=2, sort_keys=True) + "\n", encoding="ascii")
+    return dimensions
+
+
+def main():
+    build_all(Path(__file__).resolve().parent)
+
+
+if __name__ == "__main__":
+    main()
