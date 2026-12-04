@@ -6,7 +6,8 @@
   var STOPS = [10, 15, 20, 25, 30, 40, 50, 60, 75, 100];
   var STRIP_STEPS = [5, 7, 10, 12];
   var DOVETAIL_CLEARANCE = 0.25;
-  var CLIP_CLEARANCE = 0.25;
+  var DETENT_CENTER_X = 15;
+  var MEASURING_FACE_X = 15;
   var DEMO_DURATION_MS = 30000;
 
   var consoleErrors = [];
@@ -231,7 +232,7 @@
     layer.appendChild(svgText((p.x(0) + p.x(calc.nearest.stop)) / 2, dimY - 8,
       'nearest indexed stop: ' + calc.nearest.stop + ' mm', 'strong-label', 'middle'));
 
-    layer.appendChild(svgText(p.x(67.5), p.y(11) + 4, '22-14 AWG wire V channel', 'svg-label', 'middle'));
+    layer.appendChild(svgText(p.x(67.5), p.y(11) + 4, '18-26 AWG wire V channel', 'svg-label', 'middle'));
     layer.appendChild(svgText(p.x(67.5), p.y(21.5) + 4, '2-8 mm heat-shrink V channel', 'svg-label', 'middle'));
     layer.appendChild(svgText(p.x(67.5), p.y(31) + 4, 'sliding stop dovetail lane', 'svg-label', 'middle'));
   }
@@ -408,8 +409,8 @@
       [1800, 'loaded ten indexed stop positions from 10 through 100 mm'],
       [4200, 'verified the 2.54 mm breadboard pitch calculation'],
       [7000, 'checked exact 5, 7, 10, and 12 mm strip gauge steps'],
-      [9800, 'confirmed +0.25 mm dovetail and clip clearances'],
-      [12900, 'swept wire sizes from 22 through 14 AWG'],
+      [9800, 'confirmed dovetail opening clearance and zero-offset stop face'],
+      [12900, 'swept ordinary insulated wire sizes from 26 through 18 AWG'],
       [16200, 'evaluated 2:1, 3:1, and 4:1 heat-shrink ratios'],
       [19800, 'compared exact cut lengths with the nearest indexed stops'],
       [23600, 'rebuilt both offline SVG diagrams with local geometry only'],
@@ -475,8 +476,8 @@
     check('breadboard pitch is exactly 2.54 mm', Math.abs(PITCH_MM - 2.54) < 1e-12, String(PITCH_MM));
     check('indexed stops match required chain', STOPS.join(',') === '10,15,20,25,30,40,50,60,75,100', STOPS.join(','));
     check('strip steps are exactly 5, 7, 10, and 12 mm', STRIP_STEPS.join(',') === '5,7,10,12', STRIP_STEPS.join(','));
-    check('dovetail clearance is exactly +0.25 mm per side', Math.abs(DOVETAIL_CLEARANCE - 0.25) < 1e-12, String(DOVETAIL_CLEARANCE));
-    check('clip clearance is exactly +0.25 mm', Math.abs(CLIP_CLEARANCE - 0.25) < 1e-12, String(CLIP_CLEARANCE));
+    check('dovetail opening clearance is exactly +0.25 mm per side', Math.abs(DOVETAIL_CLEARANCE - 0.25) < 1e-12, String(DOVETAIL_CLEARANCE));
+    check('stop measuring face has zero detent offset', Math.abs(MEASURING_FACE_X - DETENT_CENTER_X) < 1e-12, (MEASURING_FACE_X - DETENT_CENTER_X).toFixed(2));
 
     var calc = jumperCalculation();
     var expected = calc.intervals * PITCH_MM + 2 * calc.strip + 2 * calc.bend;

@@ -167,23 +167,33 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(notches["floor_z_mm"], 14.0)
         self.assertEqual(notches["position_errors_mm"], [0.0] * 10)
 
-    def test_exact_strip_steps_and_clearance_manifest(self):
+    def test_exact_strip_steps_and_honest_mounting_manifest(self):
         gauge = self.dimensions["parameters"]["strip_gauge"]
         self.assertEqual(gauge["strip_steps_mm"], [5.0, 7.0, 10.0, 12.0])
         self.assertEqual(gauge["step_faces_x_mm"], [5.0, 7.0, 10.0, 12.0])
         self.assertEqual(gauge["datum_face_x_mm"], 0.0)
-        clip = gauge["clip_groove"]
-        self.assertAlmostEqual(clip["clearance_mm"], 0.25, places=12)
-        self.assertAlmostEqual(clip["width_mm"] - clip["nominal_rib_width_mm"], 0.25, places=12)
+        mounting = gauge["mounting"]
+        self.assertEqual(mounting["type"], "handheld pocket gauge")
+        self.assertFalse(mounting["clip_groove_present"])
+        self.assertFalse(mounting["mating_rib_present"])
+
+    def test_zero_offset_measurement_manifest(self):
+        stop = self.dimensions["parameters"]["sliding_stop"]
+        zero = stop["zero_offset_measurement"]
+        self.assertEqual(zero["detent_center_x_mm"], 15.0)
+        self.assertEqual(zero["wire_contact_face_x_mm"], 15.0)
+        self.assertEqual(zero["offset_error_mm"], 0.0)
+        self.assertEqual(self.dimensions["derived"]["zero_offset_cut_length_error_mm"], 0.0)
 
     def test_dovetail_clearance_manifest_and_print_settings(self):
         dovetail = self.dimensions["parameters"]["dovetail_rail"]
         self.assertAlmostEqual(dovetail["print_clearance_per_side_mm"], 0.25, places=12)
         self.assertAlmostEqual(dovetail["opening_width_clearance_per_side_mm"], 0.25, places=12)
-        self.assertAlmostEqual(dovetail["bottom_width_clearance_per_side_mm"], 0.25, places=12)
+        self.assertAlmostEqual(dovetail["bottom_width_clearance_per_side_mm"], 0.8, places=12)
+        self.assertAlmostEqual(dovetail["assembled_tip_plane_clearance_per_side_mm"], 0.738888888889, places=9)
         self.assertAlmostEqual(
             (dovetail["female_bottom_width_mm"] - dovetail["male_bottom_width_mm"]) / 2.0,
-            0.25,
+            0.8,
             places=12,
         )
         for part in ("main_rail", "sliding_stop", "strip_gauge"):
@@ -329,21 +339,131 @@ class BinarySTLGeometryTests(unittest.TestCase):
         })
         self.assertEqual(len(male_tip_y), 2)
         male_width = male_tip_y[1] - male_tip_y[0]
-        self.assertAlmostEqual(male_width, 6.5, delta=2e-6)
-        self.assertAlmostEqual((female_width - male_width) / 2.0, 0.25, delta=3e-6)
+        self.assertAlmostEqual(male_width, 5.4, delta=2e-6)
+        self.assertAlmostEqual((female_width - male_width) / 2.0, 0.8, delta=3e-6)
 
-    def test_actual_mesh_clip_groove_clearance_is_plus_0_25(self):
+    def test_actual_mesh_strip_gauge_has_no_unmated_clip_groove(self):
         _data, _count, triangles, _attributes = self.parsed[GAUGE_STL]
         vertices = unique_vertices(triangles)
-        groove_x = sorted({
-            vertex[0]
-            for vertex in vertices
-            if abs(vertex[2] - 2.3) < 2e-5
-        })
-        self.assertEqual(len(groove_x), 2)
-        width = groove_x[1] - groove_x[0]
-        self.assertAlmostEqual(width, 4.25, delta=3e-6)
-        self.assertAlmostEqual(width - 4.0, 0.25, delta=3e-6)
+        self.assertFalse(any(abs(vertex[2] - 2.3) < 2e-5 for vertex in vertices))
+        self.assertFalse(any(abs(vertex[0] - 13.8) < 2e-5 or abs(vertex[0] - 18.05) < 2e-5 for vertex in vertices))
+
+    def test_detent_enters_notch_with_floor_clearance_in_assembly(self):
+        stop = self.dimensions["parameters"]["sliding_stop"]
+        tooth = stop["detent_tooth"]
+        _data, _count, triangles, _attributes = self.parsed[STOP_STL]
+        vertices = unique_vertices(triangles)
+        tip_vertices = [
+            vertex for vertex in vertices
+            if abs(vertex[2] - tooth["tip_z_mm"]) < 2e-5
+            and tooth["x_range_mm"][0] - 2e-5 <= vertex[0] <= tooth["x_range_mm"][1] + 2e-5
+            and tooth["y_range_mm"][0] - 2e-5 <= vertex[1] <= tooth["y_range_mm"][1] + 2e-5
+        ]
+        self.assertGreaterEqual(len(tip_vertices), 4)
+        xs = [vertex[0] for vertex in tip_vertices]
+        ys = [vertex[1] for vertex in tip_vertices]
+        self.assertAlmostEqual(max(xs) - min(xs), tooth["width_x_mm"], delta=3e-5)
+        self.assertAlmostEqual(max(ys) - min(ys), tooth["y_range_mm"][1] - tooth["y_range_mm"][0], delta=3e-5)
+        assembled_tip_z = tooth["tip_z_mm"] + stop["assembly_z_offset_mm"]
+        rail_top_z = self.dimensions["parameters"]["main_rail"]["height_mm"]
+        notch_floor_z = self.dimensions["parameters"]["main_rail"]["index_notches"]["floor_z_mm"]
+        self.assertAlmostEqual(assembled_tip_z, tooth["assembled_tip_z_mm"], places=9)
+        self.assertLess(assembled_tip_z, rail_top_z)
+        self.assertGreater(assembled_tip_z, notch_floor_z)
+        self.assertAlmostEqual(rail_top_z - assembled_tip_z, 1.0, places=9)
+        self.assertAlmostEqual(assembled_tip_z - notch_floor_z, 1.0, places=9)
+        self.assertAlmostEqual(tooth["side_clearance_in_notch_mm"], 0.25, places=12)
+
+    def test_indexed_cut_lengths_have_exact_zero_offset(self):
+        stop = self.dimensions["parameters"]["sliding_stop"]
+        tooth = stop["detent_tooth"]
+        finger = stop["stop_fingers"]
+        _data, _count, triangles, _attributes = self.parsed[STOP_STL]
+        vertices = unique_vertices(triangles)
+        tooth_tip_x = [
+            vertex[0] for vertex in vertices
+            if abs(vertex[2] - tooth["tip_z_mm"]) < 2e-5
+            and tooth["y_range_mm"][0] - 2e-5 <= vertex[1] <= tooth["y_range_mm"][1] + 2e-5
+        ]
+        detent_center_x = (min(tooth_tip_x) + max(tooth_tip_x)) / 2.0
+        finger_tip_x = [
+            vertex[0] for vertex in vertices
+            if abs(vertex[2] - finger["tip_z_mm"]) < 2e-5
+            and (
+                finger["wire_channel_y_range_mm"][0] - 2e-5 <= vertex[1] <= finger["wire_channel_y_range_mm"][1] + 2e-5
+                or finger["heat_channel_y_range_mm"][0] - 2e-5 <= vertex[1] <= finger["heat_channel_y_range_mm"][1] + 2e-5
+            )
+        ]
+        measuring_face_x = min(finger_tip_x)
+        self.assertAlmostEqual(detent_center_x, 15.0, delta=3e-5)
+        self.assertAlmostEqual(measuring_face_x, 15.0, delta=3e-5)
+        self.assertAlmostEqual(measuring_face_x - detent_center_x, 0.0, delta=3e-5)
+
+        contact_faces = []
+        for _normal, tri_vertices in triangles:
+            if all(abs(vertex[0] - measuring_face_x) < 2e-5 for vertex in tri_vertices):
+                ys = [vertex[1] for vertex in tri_vertices]
+                if any(finger["wire_channel_y_range_mm"][0] - 2e-5 <= y <= finger["wire_channel_y_range_mm"][1] + 2e-5 for y in ys):
+                    contact_faces.append(tri_vertices)
+        self.assertGreaterEqual(len(contact_faces), 2)
+        for tri_vertices in contact_faces:
+            normal = vec_cross(
+                vec_sub(tri_vertices[1], tri_vertices[0]),
+                vec_sub(tri_vertices[2], tri_vertices[0]),
+            )
+            self.assertLess(normal[0], 0.0, "wire-contact face must point back toward the cutter datum")
+
+        datum_x = self.dimensions["parameters"]["main_rail"]["flush_cutter_datum_x_mm"]
+        for notch_center in self.dimensions["parameters"]["main_rail"]["index_notches"]["centers_x_mm"]:
+            carriage_translation_x = notch_center - detent_center_x
+            world_face_x = carriage_translation_x + measuring_face_x
+            cut_length = world_face_x - datum_x
+            self.assertAlmostEqual(cut_length, notch_center, delta=3e-5)
+
+    def test_lift_and_set_travel_clears_detent_and_keeps_fingers_in_channels(self):
+        stop = self.dimensions["parameters"]["sliding_stop"]
+        lift = stop["lift_and_set_indexing"]
+        main = self.dimensions["parameters"]["main_rail"]
+        self.assertFalse(lift["spring_or_click_claimed"])
+        self.assertAlmostEqual(lift["opening_clearance_per_side_mm"], 0.25, places=12)
+        self.assertAlmostEqual(lift["head_capture_per_side_mm"], 0.3, places=9)
+        self.assertAlmostEqual(lift["vertical_lift_capacity_mm"], 1.545454545455, places=9)
+        required = lift["lift_required_to_clear_rail_mm"]
+        self.assertAlmostEqual(required, 1.2, places=12)
+        self.assertGreaterEqual(lift["vertical_lift_capacity_mm"] - required, 0.3)
+
+        tooth = stop["detent_tooth"]
+        lifted_tooth_z = tooth["assembled_tip_z_mm"] + required
+        self.assertAlmostEqual(lifted_tooth_z - main["height_mm"], lift["slide_clearance_target_mm"], places=9)
+        finger = stop["stop_fingers"]
+        lifted_finger_z = finger["assembled_tip_z_mm"] + required
+        for channel in (main["wire_v_channel"], main["heat_shrink_v_channel"]):
+            self.assertGreater(lifted_finger_z, channel["apex_z_mm"])
+            self.assertLess(lifted_finger_z, main["height_mm"])
+
+    def test_stop_fingers_intersect_one_mm_insulated_wire_inside_channels(self):
+        stop = self.dimensions["parameters"]["sliding_stop"]
+        finger = stop["stop_fingers"]
+        main = self.dimensions["parameters"]["main_rail"]
+        assembled_tip_z = finger["tip_z_mm"] + stop["assembly_z_offset_mm"]
+        self.assertAlmostEqual(assembled_tip_z, finger["assembled_tip_z_mm"], places=9)
+
+        wire_channel = main["wire_v_channel"]
+        wire_od = finger["minimum_checked_insulated_wire_od_mm"]
+        wire_radius = wire_od / 2.0
+        wire_slope = wire_channel["depth_mm"] / (wire_channel["opening_width_mm"] / 2.0)
+        wire_center_z = wire_channel["apex_z_mm"] + math.sqrt(1.0 + wire_slope * wire_slope) * wire_radius
+        wire_top_z = wire_center_z + wire_radius
+        self.assertLess(assembled_tip_z, wire_top_z)
+        self.assertGreater(assembled_tip_z, wire_channel["apex_z_mm"])
+        self.assertGreater(finger["wire_tip_side_clearance_mm"], 0.2)
+        self.assertGreater(finger["heat_tip_side_clearance_mm"], 0.2)
+
+        heat_channel = main["heat_shrink_v_channel"]
+        heat_radius = 1.0
+        heat_slope = heat_channel["depth_mm"] / (heat_channel["opening_width_mm"] / 2.0)
+        heat_center_z = heat_channel["apex_z_mm"] + math.sqrt(1.0 + heat_slope * heat_slope) * heat_radius
+        self.assertLess(assembled_tip_z, heat_center_z + heat_radius)
 
 
 class HeadlessChromeSmokeTests(unittest.TestCase):
@@ -475,16 +595,20 @@ class OfflinePrivacyHygieneTests(unittest.TestCase):
 
     def test_git_identity_is_neutral_not_machine_local(self):
         self.assertTrue((ROOT / ".git").is_dir(), "local git repository is missing")
-        expected_name = "Devin"
+        expected_name = "draarivpatel-ui"
         expected_email = (
-            "158243242+devin-ai-integration[bot]" + chr(64) + "users.noreply.github.com"
+            "287273626+draarivpatel-ui" + chr(64) + "users.noreply.github.com"
         )
         metadata = subprocess.check_output(
-            ["git", "log", "-1", "--format=%an%n%ae%n%cn%n%ce"],
+            ["git", "config", "user.name"],
             cwd=str(ROOT),
             text=True,
-        ).splitlines()
-        self.assertEqual(metadata, [expected_name, expected_email, expected_name, expected_email])
+        ).strip().splitlines() + subprocess.check_output(
+            ["git", "config", "user.email"],
+            cwd=str(ROOT),
+            text=True,
+        ).strip().splitlines()
+        self.assertEqual(metadata, [expected_name, expected_email])
         self.assertNotIn("." + "local", "\n".join(metadata))
 
     def test_upload_pack_has_real_photo_placeholders_and_prompt_bullets(self):

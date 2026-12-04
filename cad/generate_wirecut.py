@@ -721,35 +721,85 @@ STOP_HEIGHT = 11.8
 STOP_UNDERSIDE_Z = 3.4
 STOP_BLADE_UNDERSIDE_Z = 6.5
 MALE_TOP_WIDTH = DOVETAIL_TOP_WIDTH - 2.0 * DOVETAIL_CLEARANCE_PER_SIDE
-MALE_BOTTOM_WIDTH = DOVETAIL_BOTTOM_WIDTH - 2.0 * DOVETAIL_CLEARANCE_PER_SIDE
+MALE_BOTTOM_WIDTH = 5.4
 MALE_TOP_HALF = MALE_TOP_WIDTH / 2.0
 MALE_BOTTOM_HALF = MALE_BOTTOM_WIDTH / 2.0
 MALE_TONGUE_HEIGHT = 3.4
-DETENT_CENTER_X = 15.0
+ASSEMBLY_Z_OFFSET_MM = RAIL_HEIGHT - STOP_UNDERSIDE_Z
+
+
+def dovetail_vertical_lift_capacity_mm():
+    """Return the ideal upward travel before the narrowed male head wedges.
+
+    Female and male width are both linear through the tapered section, so the
+    minimum clearance occurs at either the male tip plane or the rail opening
+    plane.  Evaluating those two endpoint constraints gives an exact result.
+    """
+    female_top_half = DOVETAIL_TOP_WIDTH / 2.0
+    female_bottom_half = DOVETAIL_BOTTOM_WIDTH / 2.0
+    female_half_slope = (female_bottom_half - female_top_half) / DOVETAIL_DEPTH
+    male_tip_half = MALE_BOTTOM_WIDTH / 2.0
+    male_root_half = MALE_TOP_WIDTH / 2.0
+
+    tip_limited = MALE_TONGUE_HEIGHT + (female_top_half - male_tip_half) / female_half_slope
+    root_local_z = (
+        (female_top_half - male_tip_half)
+        * MALE_TONGUE_HEIGHT
+        / (male_root_half - male_tip_half)
+    )
+    opening_limited = MALE_TONGUE_HEIGHT - root_local_z
+    capacity = min(tip_limited, opening_limited)
+    if capacity <= 0.0:
+        raise ValueError("dovetail has no positive vertical lift capacity")
+    return capacity
+
+DOVETAIL_VERTICAL_LIFT_CAPACITY_MM = dovetail_vertical_lift_capacity_mm()
+DETENT_SLIDE_CLEARANCE_MM = 0.2
+
+MEASURING_FACE_X_MM = 15.0
+DETENT_CENTER_X = MEASURING_FACE_X_MM
 DETENT_WIDTH_X = 2.1
 DETENT_X0 = DETENT_CENTER_X - DETENT_WIDTH_X / 2.0
 DETENT_X1 = DETENT_CENTER_X + DETENT_WIDTH_X / 2.0
 DETENT_Y0 = NOTCH_Y0 + 0.25
 DETENT_Y1 = NOTCH_Y1 - 0.25
-DETENT_TIP_Z = 5.0
+DETENT_TIP_Z = 2.4
+DETENT_ASSEMBLED_TIP_Z = ASSEMBLY_Z_OFFSET_MM + DETENT_TIP_Z
+DETENT_NOTCH_FLOOR_CLEARANCE_MM = DETENT_ASSEMBLED_TIP_Z - NOTCH_FLOOR_Z
+DETENT_ENGAGEMENT_DEPTH_MM = RAIL_HEIGHT - DETENT_ASSEMBLED_TIP_Z
 DETENT_DROP = STOP_BLADE_UNDERSIDE_Z - DETENT_TIP_Z
 
+STOP_BLADE_X0 = MEASURING_FACE_X_MM
+STOP_BLADE_X1 = 17.0
+STOP_FINGER_TIP_Z = 0.2
+STOP_FINGER_ASSEMBLED_TIP_Z = ASSEMBLY_Z_OFFSET_MM + STOP_FINGER_TIP_Z
+WIRE_FINGER_Y0 = 10.3
+WIRE_FINGER_Y1 = 11.7
+HEAT_FINGER_Y0 = 20.8
+HEAT_FINGER_Y1 = 22.2
+STOP_FINGER_WIDTH_Y = WIRE_FINGER_Y1 - WIRE_FINGER_Y0
 
-def stop_profile_points(detent_active):
-    points = [
-        (0.0, STOP_BLADE_UNDERSIDE_Z),
-        (DETENT_Y0, STOP_BLADE_UNDERSIDE_Z),
-    ]
-    if detent_active:
+
+def append_lower_dip(points, y0, y1, base_z, tip_z, active):
+    points.append((y0, base_z))
+    if active:
         points.extend([
-            (DETENT_Y0, DETENT_TIP_Z),
-            (DETENT_Y1, DETENT_TIP_Z),
-            (DETENT_Y1, STOP_BLADE_UNDERSIDE_Z),
+            (y0, tip_z),
+            (y1, tip_z),
+            (y1, base_z),
         ])
     else:
-        points.append((DETENT_Y1, STOP_BLADE_UNDERSIDE_Z))
+        points.append((y1, base_z))
+
+
+def stop_profile_points(detent_active, blade_active):
+    base_z = STOP_BLADE_UNDERSIDE_Z
+    points = [(0.0, base_z)]
+    append_lower_dip(points, DETENT_Y0, DETENT_Y1, base_z, DETENT_TIP_Z, detent_active)
+    append_lower_dip(points, WIRE_FINGER_Y0, WIRE_FINGER_Y1, base_z, STOP_FINGER_TIP_Z, blade_active)
+    append_lower_dip(points, HEAT_FINGER_Y0, HEAT_FINGER_Y1, base_z, STOP_FINGER_TIP_Z, blade_active)
     points.extend([
-        (26.0, STOP_BLADE_UNDERSIDE_Z),
+        (26.0, base_z),
         (26.0, STOP_UNDERSIDE_Z),
         (DOVETAIL_CENTER_Y - MALE_TOP_HALF, STOP_UNDERSIDE_Z),
         (DOVETAIL_CENTER_Y - MALE_BOTTOM_HALF, 0.0),
@@ -762,29 +812,64 @@ def stop_profile_points(detent_active):
     return points
 
 
-def stop_transition_data():
-    patch = [
-        (DETENT_Y0, STOP_BLADE_UNDERSIDE_Z),
-        (DETENT_Y0, DETENT_TIP_Z),
-        (DETENT_Y1, DETENT_TIP_Z),
-        (DETENT_Y1, STOP_BLADE_UNDERSIDE_Z),
+def rectangular_dip_patch(y0, y1, base_z, tip_z):
+    return [
+        (y0, base_z),
+        (y0, tip_z),
+        (y1, tip_z),
+        (y1, base_z),
     ]
-    return {
-        round(DETENT_X0, 9): [(patch, False)],
-        round(DETENT_X1, 9): [(patch, True)],
-    }
+
+
+def add_transition_pair(transitions, x0, x1, patch):
+    transitions.setdefault(round(x0, 9), []).append((patch, False))
+    transitions.setdefault(round(x1, 9), []).append((patch, True))
+
+
+def stop_transition_data():
+    transitions = {}
+    add_transition_pair(
+        transitions,
+        DETENT_X0,
+        DETENT_X1,
+        rectangular_dip_patch(DETENT_Y0, DETENT_Y1, STOP_BLADE_UNDERSIDE_Z, DETENT_TIP_Z),
+    )
+    for y0, y1 in ((WIRE_FINGER_Y0, WIRE_FINGER_Y1), (HEAT_FINGER_Y0, HEAT_FINGER_Y1)):
+        add_transition_pair(
+            transitions,
+            STOP_BLADE_X0,
+            STOP_BLADE_X1,
+            rectangular_dip_patch(y0, y1, STOP_BLADE_UNDERSIDE_Z, STOP_FINGER_TIP_Z),
+        )
+    return transitions
 
 
 def mesh_sliding_stop():
-    x_stops = [0.0, round(DETENT_X0, 9), round(DETENT_X1, 9), STOP_LENGTH]
-    inactive = triangulate_profile_preserving_boundary(stop_profile_points(False))
-    active = triangulate_profile_preserving_boundary(stop_profile_points(True))
-    profiles = [inactive, active, inactive]
+    values = {
+        0.0,
+        STOP_LENGTH,
+        round(DETENT_X0, 9),
+        round(DETENT_X1, 9),
+        round(STOP_BLADE_X0, 9),
+        round(STOP_BLADE_X1, 9),
+    }
+    x_stops = sorted(values)
+    profile_cache = {}
+    profiles = []
+    for index in range(len(x_stops) - 1):
+        mid = (x_stops[index] + x_stops[index + 1]) * 0.5
+        state = (
+            DETENT_X0 < mid < DETENT_X1,
+            STOP_BLADE_X0 < mid < STOP_BLADE_X1,
+        )
+        if state not in profile_cache:
+            profile_cache[state] = triangulate_profile_preserving_boundary(stop_profile_points(*state))
+        profiles.append(profile_cache[state])
     return mesh_piecewise_x_prism(x_stops, profiles, stop_transition_data(), "sliding stop")
 
 
 # ---------------------------------------------------------------------------
-# Clip-on strip-length end gauge
+# Handheld strip-length end gauge
 # ---------------------------------------------------------------------------
 
 
@@ -792,21 +877,11 @@ GAUGE_LENGTH = 20.0
 GAUGE_WIDTH = 18.0
 GAUGE_HEIGHT = 12.0
 STRIP_STEPS = [5.0, 7.0, 10.0, 12.0]
-CLIP_GROOVE_X0 = 13.8
-CLIP_GROOVE_X1 = 18.05
-CLIP_GROOVE_WIDTH = CLIP_GROOVE_X1 - CLIP_GROOVE_X0
-CLIP_NOMINAL_RIB_WIDTH = 4.0
-CLIP_CLEARANCE = CLIP_GROOVE_WIDTH - CLIP_NOMINAL_RIB_WIDTH
-CLIP_GROOVE_DEPTH = 2.3
 
 
 def strip_profile_points_xz():
     return [
         (0.0, 0.0),
-        (CLIP_GROOVE_X0, 0.0),
-        (CLIP_GROOVE_X0, CLIP_GROOVE_DEPTH),
-        (CLIP_GROOVE_X1, CLIP_GROOVE_DEPTH),
-        (CLIP_GROOVE_X1, 0.0),
         (GAUGE_LENGTH, 0.0),
         (GAUGE_LENGTH, 12.0),
         (12.0, 12.0),
@@ -906,7 +981,7 @@ def build_all(output_dir):
                 "width_mm": RAIL_WIDTH,
                 "height_mm": RAIL_HEIGHT,
                 "flush_cutter_datum_x_mm": DATUM_X,
-                "wire_awg_range": [22, 14],
+                "wire_awg_range": [18, 26],
                 "heat_shrink_diameter_range_mm": [2.0, 8.0],
                 "wire_v_channel": {
                     "center_y_mm": WIRE_V_CENTER_Y,
@@ -949,6 +1024,8 @@ def build_all(output_dir):
                 "print_clearance_per_side_mm": DOVETAIL_CLEARANCE_PER_SIDE,
                 "opening_width_clearance_per_side_mm": (female_top_width - male_top_width) / 2.0,
                 "bottom_width_clearance_per_side_mm": (female_bottom_width - male_bottom_width) / 2.0,
+                "assembled_tip_plane_clearance_per_side_mm": ((female_bottom_width - (female_bottom_width - female_top_width) * (0.2 / DOVETAIL_DEPTH)) - male_bottom_width) / 2.0,
+                "narrowed_head_purpose": "controlled lift-and-set indexing travel",
             },
             "sliding_stop": {
                 "length_mm": STOP_LENGTH,
@@ -961,8 +1038,38 @@ def build_all(output_dir):
                     "x_range_mm": [DETENT_X0, DETENT_X1],
                     "y_range_mm": [DETENT_Y0, DETENT_Y1],
                     "tip_z_mm": DETENT_TIP_Z,
+                    "assembled_tip_z_mm": DETENT_ASSEMBLED_TIP_Z,
                     "drop_mm": DETENT_DROP,
+                    "engagement_depth_mm": DETENT_ENGAGEMENT_DEPTH_MM,
+                    "floor_clearance_mm": DETENT_NOTCH_FLOOR_CLEARANCE_MM,
                     "side_clearance_in_notch_mm": (NOTCH_WIDTH_X - DETENT_WIDTH_X) / 2.0,
+                },
+                "assembly_z_offset_mm": ASSEMBLY_Z_OFFSET_MM,
+                "zero_offset_measurement": {
+                    "detent_center_x_mm": DETENT_CENTER_X,
+                    "wire_contact_face_x_mm": MEASURING_FACE_X_MM,
+                    "offset_error_mm": DETENT_CENTER_X - MEASURING_FACE_X_MM,
+                    "cut_length_rule": "when the detent center seats at a notch center, the contact face is exactly that many millimeters from the x=0 cutter datum",
+                },
+                "lift_and_set_indexing": {
+                    "vertical_lift_capacity_mm": DOVETAIL_VERTICAL_LIFT_CAPACITY_MM,
+                    "lift_required_to_clear_rail_mm": DETENT_ENGAGEMENT_DEPTH_MM + DETENT_SLIDE_CLEARANCE_MM,
+                    "slide_clearance_target_mm": DETENT_SLIDE_CLEARANCE_MM,
+                    "head_capture_per_side_mm": (MALE_BOTTOM_WIDTH - DOVETAIL_TOP_WIDTH) / 2.0,
+                    "opening_clearance_per_side_mm": (DOVETAIL_TOP_WIDTH - MALE_TOP_WIDTH) / 2.0,
+                    "spring_or_click_claimed": False,
+                },
+                "stop_fingers": {
+                    "x_range_mm": [STOP_BLADE_X0, STOP_BLADE_X1],
+                    "contact_face_x_mm": STOP_BLADE_X0,
+                    "tip_z_mm": STOP_FINGER_TIP_Z,
+                    "assembled_tip_z_mm": STOP_FINGER_ASSEMBLED_TIP_Z,
+                    "wire_channel_y_range_mm": [WIRE_FINGER_Y0, WIRE_FINGER_Y1],
+                    "heat_channel_y_range_mm": [HEAT_FINGER_Y0, HEAT_FINGER_Y1],
+                    "finger_width_y_mm": STOP_FINGER_WIDTH_Y,
+                    "wire_tip_side_clearance_mm": ((STOP_FINGER_ASSEMBLED_TIP_Z - WIRE_V_APEX_Z) / (WIRE_V_DEPTH / WIRE_V_HALF_WIDTH)) - STOP_FINGER_WIDTH_Y / 2.0,
+                    "heat_tip_side_clearance_mm": ((STOP_FINGER_ASSEMBLED_TIP_Z - HEAT_V_APEX_Z) / (HEAT_V_DEPTH / HEAT_V_HALF_WIDTH)) - STOP_FINGER_WIDTH_Y / 2.0,
+                    "minimum_checked_insulated_wire_od_mm": 1.0,
                 },
             },
             "strip_gauge": {
@@ -972,12 +1079,11 @@ def build_all(output_dir):
                 "strip_steps_mm": STRIP_STEPS,
                 "step_faces_x_mm": STRIP_STEPS,
                 "datum_face_x_mm": 0.0,
-                "clip_groove": {
-                    "x_range_mm": [CLIP_GROOVE_X0, CLIP_GROOVE_X1],
-                    "width_mm": CLIP_GROOVE_WIDTH,
-                    "nominal_rib_width_mm": CLIP_NOMINAL_RIB_WIDTH,
-                    "clearance_mm": CLIP_CLEARANCE,
-                    "depth_mm": CLIP_GROOVE_DEPTH,
+                "mounting": {
+                    "type": "handheld pocket gauge",
+                    "clip_groove_present": False,
+                    "mating_rib_present": False,
+                    "claim": "no clip or mating-rib retention is claimed",
                 },
             },
         },
@@ -985,7 +1091,7 @@ def build_all(output_dir):
             "dovetail_clearance_per_side_mm": (female_bottom_width - male_bottom_width) / 2.0,
             "index_notch_center_spacing_mm": [NOTCH_CENTERS[index + 1] - NOTCH_CENTERS[index] for index in range(len(NOTCH_CENTERS) - 1)],
             "strip_step_count": len(STRIP_STEPS),
-            "clip_clearance_mm": CLIP_CLEARANCE,
+            "zero_offset_cut_length_error_mm": DETENT_CENTER_X - MEASURING_FACE_X_MM,
         },
         "print_settings": {
             "layer_height_mm": 0.2,
@@ -1017,7 +1123,7 @@ def build_all(output_dir):
                 "features": [
                     "135 x 36 x 16 mm graduated cutting rail",
                     "precision flush-cutter datum face at x=0",
-                    "dual V channels for 22-14 AWG wire and 2-8 mm heat-shrink tubing",
+                    "dual V channels for 18-26 AWG insulated wire and 2-8 mm heat-shrink tubing",
                     "indexed stop notches at 10, 15, 20, 25, 30, 40, 50, 60, 75, and 100 mm",
                     "5 mm engraved graduation tick chain",
                     "full-length female dovetail slide rail",
@@ -1028,9 +1134,9 @@ def build_all(output_dir):
                 "file": "wirecut_sliding_stop.stl",
                 "overall_mm": [STOP_LENGTH, STOP_WIDTH, STOP_HEIGHT],
                 "features": [
-                    "male dovetail tongue sized +0.25 mm per side",
-                    "snap-in positive detent tooth with x and y clearance",
-                    "forward wire-stop blade spanning both cutting channels",
+                    "dovetail neck sized +0.25 mm per side with a narrowed lift-and-set head",
+                    "lift-and-set indexing tooth seats 1.00 mm into each notch when lowered",
+                    "zero-offset stop fingers enter both cutting channels",
                     "one-piece prismatic print with no supports",
                 ],
                 "mesh": mesh_manifest["sliding_stop"],
@@ -1040,8 +1146,7 @@ def build_all(output_dir):
                 "overall_mm": [GAUGE_LENGTH, GAUGE_WIDTH, GAUGE_HEIGHT],
                 "features": [
                     "exact 5, 7, 10, and 12 mm insulation strip steps",
-                    "clip groove sized for a 4.0 mm rib with +0.25 mm clearance",
-                    "compact pocket-friendly end gauge",
+                    "handheld pocket-friendly end gauge with no unsupported clip claim",
                     "one-piece print with no supports",
                 ],
                 "mesh": mesh_manifest["strip_gauge"],
