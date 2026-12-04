@@ -552,7 +552,7 @@ HEAT_V_HALF_WIDTH = 4.5
 HEAT_V_DEPTH = 5.0
 HEAT_V_APEX_Z = RAIL_HEIGHT - HEAT_V_DEPTH
 
-DOVETAIL_CENTER_Y = 31.0
+DOVETAIL_CENTER_Y = 30.5
 DOVETAIL_TOP_Z = RAIL_HEIGHT
 DOVETAIL_BOTTOM_Z = 12.4
 DOVETAIL_DEPTH = DOVETAIL_TOP_Z - DOVETAIL_BOTTOM_Z
@@ -564,17 +564,19 @@ DOVETAIL_CLEARANCE_PER_SIDE = 0.25
 
 NOTCH_CENTERS = [10.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0, 60.0, 75.0, 100.0]
 NOTCH_WIDTH_X = 2.6
-NOTCH_Y0 = 1.2
-NOTCH_Y1 = 5.2
+NOTCH_Y0 = 2.7
+NOTCH_Y1 = 4.9
 NOTCH_FLOOR_Z = 14.0
 NOTCH_DEPTH = RAIL_HEIGHT - NOTCH_FLOOR_Z
 
 TICK_CENTERS = [5.0 * index for index in range(1, 27)]
-TICK_WIDTH_X = 0.7
-TICK_Y0 = 0.1
-TICK_Y1 = 1.1
-TICK_FLOOR_Z = 15.55
-TICK_DEPTH = RAIL_HEIGHT - TICK_FLOOR_Z
+TICK_WIDTH_X = 1.6
+TICK_DEPTH_Y = 0.8
+TICK_Z0 = 12.0
+TICK_Z1 = 14.0
+TICK_Z_MID = (TICK_Z0 + TICK_Z1) / 2.0
+TICK_HALF_HEIGHT = TICK_Z1 - TICK_Z_MID
+TICK_OVERHANG_DEG = math.degrees(math.atan(TICK_DEPTH_Y / TICK_HALF_HEIGHT))
 
 
 def rail_features():
@@ -597,9 +599,10 @@ def rail_features():
             "center_x_mm": center,
             "x0": center - TICK_WIDTH_X / 2.0,
             "x1": center + TICK_WIDTH_X / 2.0,
-            "y0": TICK_Y0,
-            "y1": TICK_Y1,
-            "floor_z": TICK_FLOOR_Z,
+            "depth_y": TICK_DEPTH_Y,
+            "z0": TICK_Z0,
+            "z1": TICK_Z1,
+            "apex_z": TICK_Z_MID,
         })
     return features
 
@@ -616,9 +619,9 @@ def active_rail_features(x):
 
 
 def append_featured_front_top(points, active_ids):
-    """Append the y=7..0 top segment with conforming rectangular recesses."""
-    # Descending y order.  Inactive feature corners remain as collinear
-    # boundary points; active feature corners drop to their recess floors.
+    """Append the y=7..0 top segment and the front-face tick groove."""
+    # Descending y order.  Inactive notch corners remain as collinear
+    # boundary points; active notch corners drop to the recess floor.
     active_kinds = set()
     for feature in RAIL_FEATURES:
         if feature["id"] in active_ids:
@@ -635,16 +638,11 @@ def append_featured_front_top(points, active_ids):
         ])
     else:
         points.append((NOTCH_Y0, RAIL_HEIGHT))
-    points.append((TICK_Y1, RAIL_HEIGHT))
-    if "tick" in active_kinds:
-        points.extend([
-            (TICK_Y1, TICK_FLOOR_Z),
-            (TICK_Y0, TICK_FLOOR_Z),
-            (TICK_Y0, RAIL_HEIGHT),
-        ])
-    else:
-        points.append((TICK_Y0, RAIL_HEIGHT))
     points.append((0.0, RAIL_HEIGHT))
+    points.append((0.0, TICK_Z1))
+    if "tick" in active_kinds:
+        points.append((TICK_DEPTH_Y, TICK_Z_MID))
+    points.append((0.0, TICK_Z0))
 
 
 def rail_profile_points(active_ids):
@@ -668,10 +666,15 @@ def rail_profile_points(active_ids):
 def rail_transition_data():
     transitions = {}
     for feature in RAIL_FEATURES:
-        y0 = feature["y0"]
-        y1 = feature["y1"]
-        floor = feature["floor_z"]
-        patch = [(y0, RAIL_HEIGHT), (y0, floor), (y1, floor), (y1, RAIL_HEIGHT)]
+        if feature["kind"] == "index_notch":
+            y0 = feature["y0"]
+            y1 = feature["y1"]
+            floor = feature["floor_z"]
+            patch = [(y0, RAIL_HEIGHT), (y0, floor), (y1, floor), (y1, RAIL_HEIGHT)]
+        elif feature["kind"] == "graduation_tick":
+            patch = [(0.0, TICK_Z1), (TICK_DEPTH_Y, TICK_Z_MID), (0.0, TICK_Z0)]
+        else:
+            raise ValueError("unknown rail feature kind " + feature["kind"])
         # A recess opening is an exposed wall looking +X; a recess closing
         # is an exposed wall looking -X.
         transitions.setdefault(round(feature["x0"], 9), []).append((patch, True))
@@ -772,12 +775,12 @@ DETENT_DROP = STOP_BLADE_UNDERSIDE_Z - DETENT_TIP_Z
 
 STOP_BLADE_X0 = MEASURING_FACE_X_MM
 STOP_BLADE_X1 = 17.0
-STOP_FINGER_TIP_Z = 0.2
+STOP_FINGER_TIP_Z = 0.3
 STOP_FINGER_ASSEMBLED_TIP_Z = ASSEMBLY_Z_OFFSET_MM + STOP_FINGER_TIP_Z
-WIRE_FINGER_Y0 = 10.3
-WIRE_FINGER_Y1 = 11.7
-HEAT_FINGER_Y0 = 20.8
-HEAT_FINGER_Y1 = 22.2
+WIRE_FINGER_Y0 = 10.175
+WIRE_FINGER_Y1 = 11.825
+HEAT_FINGER_Y0 = 20.675
+HEAT_FINGER_Y1 = 22.325
 STOP_FINGER_WIDTH_Y = WIRE_FINGER_Y1 - WIRE_FINGER_Y0
 
 
@@ -1108,10 +1111,12 @@ def build_all(output_dir):
                 },
                 "graduation_ticks": {
                     "centers_x_mm": TICK_CENTERS,
+                    "style": "front_face_triangular_engraving",
                     "width_x_mm": TICK_WIDTH_X,
-                    "y_range_mm": [TICK_Y0, TICK_Y1],
-                    "floor_z_mm": TICK_FLOOR_Z,
-                    "depth_mm": TICK_DEPTH,
+                    "depth_y_mm": TICK_DEPTH_Y,
+                    "z_range_mm": [TICK_Z0, TICK_Z1],
+                    "apex_z_mm": TICK_Z_MID,
+                    "overhang_angle_degrees": TICK_OVERHANG_DEG,
                 },
             },
             "dovetail_rail": {
@@ -1227,7 +1232,7 @@ def build_all(output_dir):
                     "precision flush-cutter datum face at x=0",
                     "dual V channels for 18-26 AWG insulated wire and 2-8 mm heat-shrink tubing",
                     "indexed stop notches at 10, 15, 20, 25, 30, 40, 50, 60, 75, and 100 mm",
-                    "5 mm engraved graduation tick chain",
+                    "front-face triangular 5 mm graduation grooves",
                     "full-length female dovetail slide rail",
                 ],
                 "mesh": mesh_manifest["main_rail"],

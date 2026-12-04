@@ -162,7 +162,7 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(notches["centers_x_mm"], expected)
         self.assertEqual(notches["datum_face_x_mm"], 0.0)
         self.assertEqual(notches["width_x_mm"], 2.6)
-        self.assertEqual(notches["y_range_mm"], [1.2, 5.2])
+        self.assertEqual(notches["y_range_mm"], [2.7, 4.9])
         self.assertEqual(notches["floor_z_mm"], 14.0)
         self.assertEqual(notches["position_errors_mm"], [0.0] * 10)
 
@@ -286,7 +286,7 @@ class BinarySTLGeometryTests(unittest.TestCase):
         xs = sorted({
             vertex[0]
             for vertex in vertices
-            if abs(vertex[2] - 14.0) < 2e-5 and 1.19 <= vertex[1] <= 5.21
+            if abs(vertex[2] - 14.0) < 2e-5 and 2.69 <= vertex[1] <= 4.91
         })
         clusters = []
         for x in xs:
@@ -306,6 +306,176 @@ class BinarySTLGeometryTests(unittest.TestCase):
                 width = cluster[-1] - cluster[0]
                 self.assertLess(abs(center - center_expected), 1e-6)
                 self.assertAlmostEqual(width, 2.6, delta=8e-6)
+
+    def test_relocated_front_tick_grooves_leave_at_least_1_6mm_walls(self):
+        main = self.dimensions["parameters"]["main_rail"]
+        stop = self.dimensions["parameters"]["sliding_stop"]
+        ticks = main["graduation_ticks"]
+        notches = main["index_notches"]
+
+        self.assertEqual(ticks["style"], "front_face_triangular_engraving")
+        self.assertEqual(ticks["width_x_mm"], 1.6)
+        self.assertEqual(ticks["depth_y_mm"], 0.8)
+        self.assertEqual(ticks["z_range_mm"], [12.0, 14.0])
+        self.assertEqual(ticks["apex_z_mm"], 13.0)
+        self.assertEqual(notches["y_range_mm"], [2.7, 4.9])
+
+        def vec2_sub(a, b):
+            return (a[0] - b[0], a[1] - b[1])
+
+        def vec2_dot(a, b):
+            return a[0] * b[0] + a[1] * b[1]
+
+        def point_segment_distance(point, start, end):
+            delta = vec2_sub(end, start)
+            length2 = vec2_dot(delta, delta)
+            if length2 == 0.0:
+                return math.hypot(*vec2_sub(point, start))
+            t = max(0.0, min(1.0, vec2_dot(vec2_sub(point, start), delta) / length2))
+            closest = (start[0] + t * delta[0], start[1] + t * delta[1])
+            return math.hypot(*vec2_sub(point, closest))
+
+        def segment_distance(a0, a1, b0, b1):
+            return min(
+                point_segment_distance(a0, b0, b1),
+                point_segment_distance(a1, b0, b1),
+                point_segment_distance(b0, a0, a1),
+                point_segment_distance(b1, a0, a1),
+            )
+
+        z0, z1 = ticks["z_range_mm"]
+        apex_z = ticks["apex_z_mm"]
+        depth = ticks["depth_y_mm"]
+        tick_triangle = [(0.0, z0), (0.0, z1), (depth, apex_z)]
+        notch_y0, notch_y1 = notches["y_range_mm"]
+        notch_floor = notches["floor_z_mm"]
+        notch_rectangle = [
+            (notch_y0, notch_floor),
+            (notch_y1, notch_floor),
+            (notch_y1, main["height_mm"]),
+            (notch_y0, main["height_mm"]),
+        ]
+        groove_notch_distance = min(
+            segment_distance(
+                tick_triangle[index],
+                tick_triangle[(index + 1) % 3],
+                notch_rectangle[other],
+                notch_rectangle[(other + 1) % 4],
+            )
+            for index in range(3)
+            for other in range(4)
+        )
+        wire_channel_start_y = main["wire_v_channel"]["center_y_mm"] - main["wire_v_channel"]["opening_width_mm"] / 2.0
+        wire_channel_end_y = main["wire_v_channel"]["center_y_mm"] + main["wire_v_channel"]["opening_width_mm"] / 2.0
+        heat_channel_start_y = main["heat_shrink_v_channel"]["center_y_mm"] - main["heat_shrink_v_channel"]["opening_width_mm"] / 2.0
+        heat_channel_end_y = main["heat_shrink_v_channel"]["center_y_mm"] + main["heat_shrink_v_channel"]["opening_width_mm"] / 2.0
+        dovetail = self.dimensions["parameters"]["dovetail_rail"]
+        dovetail_front_bottom_y = dovetail["center_y_mm"] - dovetail["female_bottom_width_mm"] / 2.0
+        dovetail_front_top_y = dovetail["center_y_mm"] - dovetail["female_opening_width_mm"] / 2.0
+        dovetail_rear_bottom_y = dovetail["center_y_mm"] + dovetail["female_bottom_width_mm"] / 2.0
+        heat_rear_segment = (
+            (main["heat_shrink_v_channel"]["center_y_mm"], main["heat_shrink_v_channel"]["apex_z_mm"]),
+            (heat_channel_end_y, main["height_mm"]),
+        )
+        dovetail_front_segment = (
+            (dovetail_front_bottom_y, dovetail["bottom_z_mm"]),
+            (dovetail_front_top_y, dovetail["top_z_mm"]),
+        )
+        heat_dovetail_distance = segment_distance(
+            heat_rear_segment[0],
+            heat_rear_segment[1],
+            dovetail_front_segment[0],
+            dovetail_front_segment[1],
+        )
+        tick_pitch = min(
+            ticks["centers_x_mm"][index + 1] - ticks["centers_x_mm"][index]
+            for index in range(len(ticks["centers_x_mm"]) - 1)
+        )
+        notch_pitch = min(
+            notches["centers_x_mm"][index + 1] - notches["centers_x_mm"][index]
+            for index in range(len(notches["centers_x_mm"]) - 1)
+        )
+        rail_ligaments = {
+            "front notch land": notch_y0,
+            "rear notch land": wire_channel_start_y - notch_y1,
+            "tick groove roof": main["height_mm"] - z1,
+            "tick x septum": tick_pitch - ticks["width_x_mm"],
+            "notch x septum": notch_pitch - notches["width_x_mm"],
+            "tick-to-notch ligament": groove_notch_distance,
+            "wire-to-heat channel land": heat_channel_start_y - wire_channel_end_y,
+            "heat-to-dovetail ligament": heat_dovetail_distance,
+            "rear dovetail bottom land": main["width_mm"] - dovetail_rear_bottom_y,
+        }
+        self.assertAlmostEqual(min(rail_ligaments.values()), 2.0, places=6)
+        for name, value in rail_ligaments.items():
+            with self.subTest(ligament=name):
+                self.assertGreaterEqual(value, 1.6)
+
+        groove_slope_angle = math.degrees(math.atan(depth / (apex_z - z0)))
+        self.assertLess(groove_slope_angle, 45.0)
+        tooth = stop["detent_tooth"]
+        tooth_width_y = tooth["y_range_mm"][1] - tooth["y_range_mm"][0]
+        self.assertGreaterEqual(tooth_width_y, 1.6)
+        self.assertGreaterEqual(stop["stop_fingers"]["finger_width_y_mm"], 1.6)
+
+        _data, _count, triangles, _attributes = self.parsed[MAIN_STL]
+        vertices = unique_vertices(triangles)
+        self.assertFalse(any(abs(vertex[2] - 15.55) < 2e-5 for vertex in vertices))
+        groove_apexes = [
+            vertex for vertex in vertices
+            if abs(vertex[1] - depth) < 2e-5 and abs(vertex[2] - apex_z) < 2e-5
+        ]
+        self.assertGreaterEqual(len(groove_apexes), len(ticks["centers_x_mm"]) * 2)
+        notch_floor_ys = [
+            vertex[1] for vertex in vertices
+            if abs(vertex[2] - notch_floor) < 2e-5 and notch_y0 - 2e-5 <= vertex[1] <= notch_y1 + 2e-5
+        ]
+        self.assertAlmostEqual(min(notch_floor_ys), notch_y0, delta=2e-5)
+        self.assertAlmostEqual(max(notch_floor_ys), notch_y1, delta=2e-5)
+        female_bottom_y = sorted({
+            vertex[1] for vertex in vertices
+            if abs(vertex[2] - dovetail["bottom_z_mm"]) < 2e-5
+        })
+        self.assertEqual(len(female_bottom_y), 2)
+        measured_rear_dovetail_land = main["width_mm"] - female_bottom_y[1]
+        self.assertAlmostEqual(measured_rear_dovetail_land, 2.0, delta=3e-5)
+        self.assertGreaterEqual(measured_rear_dovetail_land, 1.6)
+
+        _data, _count, stop_triangles, _attributes = self.parsed[STOP_STL]
+        stop_vertices = unique_vertices(stop_triangles)
+        finger = stop["stop_fingers"]
+        measured_finger_widths = []
+        measured_finger_x_widths = []
+        for y_range in (finger["wire_channel_y_range_mm"], finger["heat_channel_y_range_mm"]):
+            tip_vertices = [
+                vertex for vertex in stop_vertices
+                if abs(vertex[2] - finger["tip_z_mm"]) < 2e-5
+                and y_range[0] - 2e-5 <= vertex[1] <= y_range[1] + 2e-5
+            ]
+            self.assertGreaterEqual(len(tip_vertices), 4)
+            measured_finger_widths.append(max(vertex[1] for vertex in tip_vertices) - min(vertex[1] for vertex in tip_vertices))
+            measured_finger_x_widths.append(max(vertex[0] for vertex in tip_vertices) - min(vertex[0] for vertex in tip_vertices))
+        for measured_width in measured_finger_widths:
+            self.assertAlmostEqual(measured_width, finger["finger_width_y_mm"], delta=3e-5)
+            self.assertGreaterEqual(measured_width, 1.6)
+        for measured_x_width in measured_finger_x_widths:
+            self.assertAlmostEqual(measured_x_width, 2.0, delta=3e-5)
+            self.assertGreaterEqual(measured_x_width, 1.6)
+
+        _data, _count, gauge_triangles, _attributes = self.parsed[GAUGE_STL]
+        gauge_vertices = unique_vertices(gauge_triangles)
+        gauge_xs = sorted({round(vertex[0], 6) for vertex in gauge_vertices})
+        gauge_minimum_x_land = min(gauge_xs[index + 1] - gauge_xs[index] for index in range(len(gauge_xs) - 1))
+        part_feature_minima = {
+            "stop finger y width": min(measured_finger_widths),
+            "stop finger x width": min(measured_finger_x_widths),
+            "detent tooth y width": tooth_width_y,
+            "strip gauge minimum x land": gauge_minimum_x_land,
+        }
+        self.assertAlmostEqual(min(part_feature_minima.values()), 1.65, places=5)
+        for name, value in part_feature_minima.items():
+            with self.subTest(part_feature=name):
+                self.assertGreaterEqual(value, 1.6)
 
     def test_actual_mesh_strip_steps_exact_from_datum(self):
         _data, _count, triangles, _attributes = self.parsed[GAUGE_STL]
@@ -546,6 +716,32 @@ class ZeroSupportPlateTests(unittest.TestCase):
         self.assertEqual(plate_meta["file"], "wirecut_zero_support_plate.3mf")
         self.assertEqual(plate_meta["bytes"], path.stat().st_size)
         self.assertEqual(plate_meta["xy_overlap_count"], 0)
+
+    def test_3mf_plate_overhang_angles_stay_at_or_below_45_degrees(self):
+        _path, _names, root = self.load_plate()
+        namespace = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
+        worst_by_name = {}
+        for obj in root.findall(".//m:object", namespace):
+            vertices = [(float(v.attrib["x"]), float(v.attrib["y"]), float(v.attrib["z"])) for v in obj.findall(".//m:vertex", namespace)]
+            worst = 0.0
+            for tri in obj.findall(".//m:triangle", namespace):
+                a, b, c = (vertices[int(tri.attrib[key])] for key in ("v1", "v2", "v3"))
+                z_mean = (a[2] + b[2] + c[2]) / 3.0
+                if z_mean <= 1e-7:
+                    continue
+                normal = vec_cross(vec_sub(b, a), vec_sub(c, a))
+                if normal[2] >= 0.0:
+                    continue
+                horizontal = math.hypot(normal[0], normal[1])
+                angle = 90.0 if horizontal == 0.0 else math.degrees(math.atan2(-normal[2], horizontal))
+                worst = max(worst, angle)
+            worst_by_name[obj.attrib["name"]] = worst
+        self.assertAlmostEqual(worst_by_name["main rail flat on bottom face"], 38.659808254, places=6)
+        self.assertAlmostEqual(worst_by_name["sliding stop inverted on broad top face"], 9.188836077, places=6)
+        self.assertEqual(worst_by_name["strip gauge flat on back face"], 0.0)
+        for name, worst in worst_by_name.items():
+            with self.subTest(part=name):
+                self.assertLessEqual(worst, 45.0)
 
 
 class OfflinePrivacyHygieneTests(unittest.TestCase):

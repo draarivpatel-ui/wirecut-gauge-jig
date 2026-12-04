@@ -40,11 +40,12 @@ Caption idea: Strip gauge being used at the 5, 7, 10, or 12 mm step, plus a fini
 - Graduated 135 x 36 x 16 mm cutting rail for repeatable bench work.
 - Precision flush-cutter datum face at x = 0 mm.
 - Indexed stop notches at 10, 15, 20, 25, 30, 40, 50, 60, 75, and 100 mm.
-- Fine 5 mm graduation tick chain along the front indexing lane.
+- Fine 5 mm graduation marks are triangular engraved grooves on the front face, with a 1.6 mm width along the rail.
 - Dedicated V-channel for ordinary 18-26 AWG insulated hookup wire.
 - Wider V-channel for 2-8 mm heat-shrink tubing.
 - Sliding dovetail carriage with +0.25 mm per-side opening clearance and controlled lift-and-set travel.
 - Lift-and-set indexing tooth seats 1.00 mm into each notch with 1.00 mm of floor clearance.
+- The minimum continuous rail land is 2.0 mm at the governing channel and dovetail sections; stop fingers are 1.65 mm wide.
 - Handheld strip gauge includes exact 5, 7, 10, and 12 mm steps.
 - The strip gauge has no unsupported clip or mating-rib claim.
 - No supports, hardware, fasteners, springs, or metal inserts required.

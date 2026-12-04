@@ -12,20 +12,21 @@ The rail is designed around real electronics-bench work: strip both ends consist
 - `cad/generate_wirecut.py` - pure Python standard-library parametric generator.
 - `cad/dimensions.json` - exact notch coordinates, strip steps, clearances, mesh statistics, and print settings.
 - `index.html`, `styles.css`, `app.js` - offline interactive SVG companion, breadboard calculator, heat-shrink selector, and 30-second judge demo.
-- `tests/test_suite.py` - binary STL, dimensional, browser, privacy, and repository hygiene tests.
+- `tests/test_suite.py` - binary STL, dimensional, offline-contract, privacy, and repository hygiene tests.
 
 ## Geometry
 
 - Main rail: 135 x 36 x 16 mm.
 - Flush-cutter datum face: x = 0 mm.
 - Indexed stop notches: 10, 15, 20, 25, 30, 40, 50, 60, 75, and 100 mm from the datum face.
-- Fine graduation ticks: every 5 mm along the front indexing lane.
+- Fine graduation ticks: every 5 mm as triangular engraved grooves on the front face, sized 1.6 mm wide in x with a 0.8 mm depth.
 - Wire V-channel: 8 mm opening, 4.2 mm deep, intended for ordinary 18-26 AWG insulated hookup wire.
 - Heat-shrink V-channel: 9 mm opening, 5.0 mm deep, intended for 2-8 mm tubing.
 - Sliding dovetail opening clearance: +0.25 mm per side, with a narrowed captive head that allows controlled lift-and-set travel.
 - Detent tooth clearance inside each notch: +0.25 mm per side in x and y; the seated tip reaches 1.00 mm into the 2.00 mm deep notch and keeps 1.00 mm of floor clearance.
 - Strip-gauge steps: exactly 5.0, 7.0, 10.0, and 12.0 mm from the end datum.
 - Stop measuring face: exactly aligned with the detent center, so each indexed notch center is the actual cut length from the x = 0 cutter datum.
+- The minimum continuous rail land is 2.0 mm at the governing channel and dovetail sections; the smallest solid stop finger is 1.65 mm wide.
 
 ## Printing
 
@@ -83,4 +84,4 @@ python3 cad/generate_wirecut.py
 python3 -m unittest discover -s tests -v
 ```
 
-The test suite independently parses the binary STL files, verifies exact byte layout and manifold topology, measures notch and strip-step geometry, checks the +0.25 mm dovetail opening clearance, verifies assembled detent engagement, lift-and-set clearance, channel finger reach, and exact zero-offset cut lengths, runs the offline page in real headless Chrome, and scans the project for privacy or online-resource regressions.
+The test suite independently parses the binary STL files, verifies exact byte layout and manifold topology, measures notch and strip-step geometry, checks the +0.25 mm dovetail opening clearance, verifies assembled detent engagement, lift-and-set clearance, channel finger reach, and exact zero-offset cut lengths, checks the offline page source contract without launching a browser, verifies plate overhang angles, and scans the project for privacy or online-resource regressions.

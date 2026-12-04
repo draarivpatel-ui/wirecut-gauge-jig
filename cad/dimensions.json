@@ -21,7 +21,7 @@
       "assembled_tip_plane_clearance_per_side_mm": 0.7388888888888885,
       "bottom_width_clearance_per_side_mm": 0.7999999999999998,
       "bottom_z_mm": 12.4,
-      "center_y_mm": 31.0,
+      "center_y_mm": 30.5,
       "depth_mm": 3.5999999999999996,
       "female_bottom_width_mm": 7.0,
       "female_opening_width_mm": 4.8,
@@ -35,6 +35,7 @@
     "main_rail": {
       "flush_cutter_datum_x_mm": 0.0,
       "graduation_ticks": {
+        "apex_z_mm": 13.0,
         "centers_x_mm": [
           5.0,
           10.0,
@@ -63,12 +64,13 @@
           125.0,
           130.0
         ],
-        "depth_mm": 0.4499999999999993,
-        "floor_z_mm": 15.55,
-        "width_x_mm": 0.7,
-        "y_range_mm": [
-          0.1,
-          1.1
+        "depth_y_mm": 0.8,
+        "overhang_angle_degrees": 38.659808254090095,
+        "style": "front_face_triangular_engraving",
+        "width_x_mm": 1.6,
+        "z_range_mm": [
+          12.0,
+          14.0
         ]
       },
       "heat_shrink_diameter_range_mm": [
@@ -112,8 +114,8 @@
         ],
         "width_x_mm": 2.6,
         "y_range_mm": [
-          1.2,
-          5.2
+          2.7,
+          4.9
         ]
       },
       "length_mm": 135.0,
@@ -145,8 +147,8 @@
           16.05
         ],
         "y_range_mm": [
-          1.45,
-          4.95
+          2.95,
+          4.65
         ]
       },
       "height_mm": 11.8,
@@ -161,21 +163,21 @@
       },
       "male_tongue_height_mm": 3.4,
       "stop_fingers": {
-        "assembled_tip_z_mm": 12.799999999999999,
+        "assembled_tip_z_mm": 12.9,
         "contact_face_x_mm": 15.0,
-        "finger_width_y_mm": 1.3999999999999986,
+        "finger_width_y_mm": 1.6499999999999986,
         "heat_channel_y_range_mm": [
-          20.8,
-          22.2
+          20.675,
+          22.325
         ],
-        "heat_tip_side_clearance_mm": 0.9199999999999997,
+        "heat_tip_side_clearance_mm": 0.8850000000000009,
         "minimum_checked_insulated_wire_od_mm": 1.0,
-        "tip_z_mm": 0.2,
+        "tip_z_mm": 0.3,
         "wire_channel_y_range_mm": [
-          10.3,
-          11.7
+          10.175,
+          11.825
         ],
-        "wire_tip_side_clearance_mm": 0.2523809523809514,
+        "wire_tip_side_clearance_mm": 0.22261904761904794,
         "x_range_mm": [
           15.0,
           17.0
@@ -221,7 +223,7 @@
         "precision flush-cutter datum face at x=0",
         "dual V channels for 18-26 AWG insulated wire and 2-8 mm heat-shrink tubing",
         "indexed stop notches at 10, 15, 20, 25, 30, 40, 50, 60, 75, and 100 mm",
-        "5 mm engraved graduation tick chain",
+        "front-face triangular 5 mm graduation grooves",
         "full-length female dovetail slide rail"
       ],
       "file": "wirecut_main_rail.stl",
@@ -244,17 +246,17 @@
           ]
         },
         "degenerate_triangle_count": 0,
-        "edge_count": 4542,
+        "edge_count": 4386,
         "file": {
-          "bytes": 151484,
-          "sha256": "489e907743e73cf3970145c48a580d2625aeb7d74b79694d15832abfe888bc8f"
+          "bytes": 146284,
+          "sha256": "3518da515cf9f419d8b1572940490f32db5f8e1a9add935b01986f5072a8823e"
         },
         "inconsistently_oriented_edge_count": 0,
         "nonmanifold_edge_count": 0,
-        "signed_volume_mm3": 69370.91000000053,
-        "surface_area_mm2": 17775.301878489612,
-        "triangle_count": 3028,
-        "vertex_count": 1516
+        "signed_volume_mm3": 69439.41999999991,
+        "surface_area_mm2": 17728.469865800645,
+        "triangle_count": 2924,
+        "vertex_count": 1464
       },
       "overall_mm": [
         135.0,
@@ -292,12 +294,12 @@
         "edge_count": 336,
         "file": {
           "bytes": 11284,
-          "sha256": "d0964295d75168b7f2d7351d6b8c536a291a2645e96f926a11bda10089ffff34"
+          "sha256": "02ede44bbaa904ffd47a96ae0b0e72cde993b017adcb29021880fe47e0e551b6"
         },
         "inconsistently_oriented_edge_count": 0,
         "nonmanifold_edge_count": 0,
-        "signed_volume_mm3": 7214.114999999997,
-        "surface_area_mm2": 3511.8318811915315,
+        "signed_volume_mm3": 7204.257000000001,
+        "surface_area_mm2": 3501.911881191533,
         "triangle_count": 224,
         "vertex_count": 114
       },
@@ -391,7 +393,7 @@
       220.0,
       220.0
     ],
-    "bytes": 25950,
+    "bytes": 24688,
     "file": "wirecut_zero_support_plate.3mf",
     "format": "3MF core package with one model object per printed part",
     "parts": [
@@ -409,7 +411,7 @@
         "object_name": "main rail flat on bottom face",
         "orientation": "flat bottom on the build plate",
         "source_stl": "wirecut_main_rail.stl",
-        "triangle_count": 3028
+        "triangle_count": 2924
       },
       {
         "bbox_max_mm": [

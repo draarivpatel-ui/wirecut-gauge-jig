@@ -268,7 +268,9 @@ input[type="number"] {
 }
 
 .tick-mark {
-  fill: #6e7f8e;
+  stroke: #6e7f8e;
+  stroke-width: 2.4;
+  stroke-linecap: round;
 }
 
 .stop-notch {

@@ -189,20 +189,20 @@
       'class': 'channel-shrink'
     }));
     layer.appendChild(svgEl('rect', {
-      x: p.x(0), y: p.y(27.5), width: railW, height: 7 * p.sy,
+      x: p.x(0), y: p.y(27.0), width: railW, height: 7 * p.sy,
       'class': 'dovetail-lane'
     }));
 
     for (var tick = 5; tick <= 130; tick += 5) {
-      layer.appendChild(svgEl('rect', {
-        x: p.x(tick - 0.35), y: p.y(0.1), width: 0.7 * p.sx, height: 1.0 * p.sy,
+      layer.appendChild(svgEl('line', {
+        x1: p.x(tick - 0.8), y1: p.y(0), x2: p.x(tick + 0.8), y2: p.y(0),
         'class': 'tick-mark'
       }));
     }
 
     STOPS.forEach(function (stop) {
       layer.appendChild(svgEl('rect', {
-        x: p.x(stop - 1.3), y: p.y(1.2), width: 2.6 * p.sx, height: 4.0 * p.sy,
+        x: p.x(stop - 1.3), y: p.y(2.7), width: 2.6 * p.sx, height: 2.2 * p.sy,
         rx: 2, ry: 2,
         'class': 'stop-notch' + (stop === calc.nearest.stop ? ' selected' : '')
       }));
@@ -234,7 +234,7 @@
 
     layer.appendChild(svgText(p.x(67.5), p.y(11) + 4, '18-26 AWG wire V channel', 'svg-label', 'middle'));
     layer.appendChild(svgText(p.x(67.5), p.y(21.5) + 4, '2-8 mm heat-shrink V channel', 'svg-label', 'middle'));
-    layer.appendChild(svgText(p.x(67.5), p.y(31) + 4, 'sliding stop dovetail lane', 'svg-label', 'middle'));
+    layer.appendChild(svgText(p.x(67.5), p.y(30.5) + 4, 'sliding stop dovetail lane', 'svg-label', 'middle'));
   }
 
   function drawBoard(calc) {
