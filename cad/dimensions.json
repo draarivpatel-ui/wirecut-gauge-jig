@@ -276,12 +276,12 @@
         "bounding_box_mm": {
           "max": [
             30.0,
-            36.0,
+            -0.0,
             11.8
           ],
           "min": [
             0.0,
-            0.0,
+            -36.0,
             0.0
           ],
           "size": [
@@ -294,7 +294,7 @@
         "edge_count": 336,
         "file": {
           "bytes": 11284,
-          "sha256": "02ede44bbaa904ffd47a96ae0b0e72cde993b017adcb29021880fe47e0e551b6"
+          "sha256": "565b04708dac67882e0831f114577c6634590cd8a1de7b417217efdd79e71f74"
         },
         "inconsistently_oriented_edge_count": 0,
         "nonmanifold_edge_count": 0,
@@ -365,7 +365,7 @@
     },
     "sliding_stop": {
       "material": "PETG preferred for the detent tooth",
-      "orientation": "inverted on the broad flat top face in the supplied 3MF; use a brim if desired",
+      "orientation": "committed STL and supplied 3MF are inverted on the broad flat top face; use a brim if desired",
       "supports": "none"
     },
     "strip_gauge": {
@@ -425,7 +425,7 @@
           0.0
         ],
         "object_name": "sliding stop inverted on broad top face",
-        "orientation": "inverted on the broad flat top face",
+        "orientation": "print-oriented STL inverted on the broad flat top face",
         "source_stl": "wirecut_sliding_stop.stl",
         "triangle_count": 224
       },

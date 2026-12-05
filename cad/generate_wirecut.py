@@ -918,6 +918,26 @@ def mesh_strip_gauge():
 # ---------------------------------------------------------------------------
 
 
+def print_oriented_x180(builder, use_top_z):
+    """Return the mesh rotated 180 degrees about X and seated exactly at z=0."""
+    oriented = MeshBuilder()
+    index_map = []
+    for x, y, z in builder.vertices:
+        index_map.append(oriented.vertex((x, -y, use_top_z - z)))
+    min_z = min(vertex[2] for vertex in oriented.vertices)
+    if abs(min_z) > 1e-9:
+        shifted = MeshBuilder()
+        shift_map = []
+        for x, y, z in oriented.vertices:
+            shift_map.append(shifted.vertex((x, y, z - min_z)))
+        oriented = shifted
+        index_map = [shift_map[index] for index in index_map]
+    for tri in builder.triangles:
+        oriented.triangles.append(tuple(index_map[index] for index in tri))
+    validate_mesh(oriented, "print-oriented sliding stop")
+    return oriented
+
+
 def write_binary_stl(path, builder, header_text):
     header = header_text.encode("ascii", "replace")[:80].ljust(80, b" ")
     with path.open("wb") as handle:
@@ -1009,11 +1029,10 @@ def plate_model_xml(objects):
 
 def write_zero_support_plate(main_mesh, stop_mesh, gauge_mesh, path):
     identity = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
-    rotate_x_180 = (1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0)
     rotate_x_neg90 = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0)
     objects = [
         dict(place_mesh(main_mesh, identity, (10.0, 10.0, 0.0)), name="main rail flat on bottom face", source="wirecut_main_rail.stl", orientation="flat bottom on the build plate"),
-        dict(place_mesh(stop_mesh, rotate_x_180, (10.0, 56.0, 0.0)), name="sliding stop inverted on broad top face", source="wirecut_sliding_stop.stl", orientation="inverted on the broad flat top face"),
+        dict(place_mesh(stop_mesh, identity, (10.0, 56.0, 0.0)), name="sliding stop inverted on broad top face", source="wirecut_sliding_stop.stl", orientation="print-oriented STL inverted on the broad flat top face"),
         dict(place_mesh(gauge_mesh, rotate_x_neg90, (50.0, 56.0, 0.0)), name="strip gauge flat on back face", source="wirecut_strip_gauge.stl", orientation="flat back face on the build plate"),
     ]
     boxes = []
@@ -1045,7 +1064,7 @@ def build_all(output_dir):
     output_dir.mkdir(parents=True, exist_ok=True)
 
     main_mesh = mesh_main_rail()
-    stop_mesh = mesh_sliding_stop()
+    stop_mesh = print_oriented_x180(mesh_sliding_stop(), STOP_HEIGHT)
     gauge_mesh = mesh_strip_gauge()
     parts = [
         ("wirecut_main_rail.stl", "main_rail", main_mesh, "WireCut Pro main rail"),
@@ -1214,7 +1233,7 @@ def build_all(output_dir):
             },
             "sliding_stop": {
                 "material": "PETG preferred for the detent tooth",
-                "orientation": "inverted on the broad flat top face in the supplied 3MF; use a brim if desired",
+                "orientation": "committed STL and supplied 3MF are inverted on the broad flat top face; use a brim if desired",
                 "supports": "none",
             },
             "strip_gauge": {

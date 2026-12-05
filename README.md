@@ -44,7 +44,7 @@ Main rail:
 Sliding stop:
 
 - Material: PETG preferred for the detent tooth.
-- Orientation: inverted onto the broad flat top face as packaged in the 3MF; a small brim is optional.
+- Orientation: the committed sliding-stop STL and the packaged 3MF are inverted onto the broad flat top face; a small brim is optional.
 - Layer height: 0.20 mm.
 - Wall loops: 4.
 - Infill: 35 percent.

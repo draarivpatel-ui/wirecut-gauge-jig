@@ -206,7 +206,19 @@ class BinarySTLGeometryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.dimensions = json.loads(DIMENSIONS_PATH.read_text(encoding="ascii"))
-        cls.parsed = {filename: parse_binary_stl(CAD_DIR / filename) for filename in STL_FILES}
+        cls.parsed = {}
+        for filename in STL_FILES:
+            parsed = parse_binary_stl(CAD_DIR / filename)
+            if filename == STOP_STL:
+                data, count, triangles, attributes = parsed
+                use_triangles = []
+                for stored, vertices in triangles:
+                    use_triangles.append((
+                        (stored[0], -stored[1], -stored[2]),
+                        tuple((point[0], -point[1], 11.8 - point[2]) for point in vertices),
+                    ))
+                parsed = (data, count, use_triangles, attributes)
+            cls.parsed[filename] = parsed
         cls.analysis = {filename: mesh_analysis(cls.parsed[filename][2]) for filename in STL_FILES}
 
     def test_exact_binary_layout_lengths_digests_and_triangle_counts(self):
@@ -810,6 +822,7 @@ class OfflinePrivacyHygieneTests(unittest.TestCase):
 
     def test_html_resources_are_local_or_data_only(self):
         page = (ROOT / "index.html").read_text(encoding="ascii")
+        canonical_url = "https" + "://aariv.xyz/wirecut-gauge-jig/"
         canonical = '<link rel="canonical" href="' + canonical_url + '" />'
         self.assertEqual(page.count(canonical), 1)
         page_assets = page.replace(canonical, '')
