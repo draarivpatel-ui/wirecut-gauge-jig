@@ -769,6 +769,11 @@ class OfflinePrivacyHygieneTests(unittest.TestCase):
             + r'://aariv\.xyz/wirecut-gauge-jig/[^"]*">',
             re.IGNORECASE,
         )
+        canonical_url = "https" + "://aariv.xyz/wirecut-gauge-jig/"
+        canonical_link_pattern = re.compile(
+            r'<link rel="canonical" href="' + re.escape(canonical_url) + r'" />',
+            re.IGNORECASE,
+        )
         personal_markers = ["/" + "Users/", "/" + "home/", "\\" + "Users\\"]
         local_marker = "." + "local"
         violations = []
@@ -797,7 +802,7 @@ class OfflinePrivacyHygieneTests(unittest.TestCase):
             ):
                 network_text = network_text.replace(namespace_uri, "")
             if relative == "index.html":
-                network_text = social_meta_pattern.sub("", network_text)
+                network_text = canonical_link_pattern.sub("", social_meta_pattern.sub("", network_text))
             if url_pattern.search(network_text):
                 violations.append(relative + ": external URL or CDN reference")
 
@@ -805,7 +810,10 @@ class OfflinePrivacyHygieneTests(unittest.TestCase):
 
     def test_html_resources_are_local_or_data_only(self):
         page = (ROOT / "index.html").read_text(encoding="ascii")
-        references = re.findall(r"(?:src|href)=[\"']([^\"']+)[\"']", page)
+        canonical = '<link rel="canonical" href="' + canonical_url + '" />'
+        self.assertEqual(page.count(canonical), 1)
+        page_assets = page.replace(canonical, '')
+        references = re.findall(r"(?:src|href)=[\"']([^\"']+)[\"']", page_assets)
         bad = []
         for reference in references:
             if reference.startswith("data:"):
