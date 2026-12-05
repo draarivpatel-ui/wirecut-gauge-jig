@@ -835,6 +835,13 @@ class OfflinePrivacyHygieneTests(unittest.TestCase):
                 bad.append(reference)
         self.assertEqual(bad, [])
 
+    def test_public_titles_stand_without_kicker_or_helper_copy(self):
+        page = (ROOT / "index.html").read_text(encoding="ascii")
+        styles = (ROOT / "styles.css").read_text(encoding="ascii")
+        for token in ('class="eyebrow"', 'class="lede"', ".eyebrow", ".lede"):
+            self.assertNotIn(token, page)
+            self.assertNotIn(token, styles)
+
     def test_git_identity_is_neutral_not_machine_local(self):
         self.assertTrue((ROOT / ".git").is_dir(), "local git repository is missing")
         expected_name = "draarivpatel-ui"

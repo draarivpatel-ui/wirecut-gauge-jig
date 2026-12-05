@@ -56,22 +56,6 @@ h2 {
   font-size: clamp(1.25rem, 2vw, 1.7rem);
 }
 
-.lede {
-  max-width: 780px;
-  color: var(--muted);
-  font-size: 1.05rem;
-  margin: 12px 0 0;
-}
-
-.eyebrow {
-  color: var(--blue);
-  font-size: 0.76rem;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  margin: 0 0 7px;
-  text-transform: uppercase;
-}
-
 .spec-card {
   min-width: 220px;
   padding: 16px;
